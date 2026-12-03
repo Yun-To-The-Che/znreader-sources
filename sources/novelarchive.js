@@ -1,7 +1,16 @@
-// ZNReader Source: NovelArchive (v4 — Multi-Endpoint API + Cover + WebView SPA Fallback)
+// ZNReader Source: NovelArchive (v5 — Safe-Limit API + Auto Script Route Discovery + SPA Guard)
 const BASE = "https://novelarchive.st";
 const LEGACY = ["novelarchive.cc", "novelarchive.org"];
 const SIDEBAR_SEL = "aside, .sidebar, #sidebar, .hot-novel, .most-popular";
+
+const JUNK_NAV_TITLE_RE =
+  /^(?:schedule\s*latest|menu_book\s*start\s*reading|start\s*reading|continue\s*reading|latest(?:\s*chapter)?|first\s*chapter|previous\s*chapter|next\s*chapter|read\s*now)$/i;
+
+const LOADING_PLACEHOLDER_RE =
+  /^(?:loading\s+(?:title|chapter|chapter\s+metadata|chapter\s+content)\.?\.?\.?|chevron_left|chevron_right|chat|chapter\s+comments|previous\s+chapter|next\s+chapter|0)$/i;
+
+let discoveredChapterApiTemplate = "";
+let discoveredChapterBodyTemplate = "";
 
 function isGlobalSearch() {
   return Boolean(helpers.isGlobalSearchActive && helpers.isGlobalSearchActive());
@@ -118,25 +127,30 @@ function buildChapterFromJson(c, idx, novelId, origin) {
   else if (num != null && rawTitle && !/ch(?:apter)?\.?\s*\d/i.test(rawTitle) && !rawTitle.startsWith(String(num))) {
     rawTitle = `Chapter ${num}: ${rawTitle}`;
   }
-  return {
-    index: idx,
-    title: helpers.cleanTitle(rawTitle, `Chapter ${idx + 1}`),
-    url: chUrl,
-  };
+  const clean = helpers.cleanTitle(rawTitle, `Chapter ${idx + 1}`);
+  if (JUNK_NAV_TITLE_RE.test(clean)) return null;
+  return { index: idx, title: clean, url: chUrl };
 }
 
 function collectChaptersFromDom(doc, origin) {
   const list = [];
   const seen = new Set();
   const links = doc.querySelectorAll(
-    "a[href*='chapter'], .chapter-list a[href], #chapter-list a[href], [class*='chapter'] a[href]"
+    "#chapter-list a[href], .chapter-list a[href], [class*='chapter-item'] a[href], a[href*='chapter']"
   );
   for (const a of links) {
     const href = String(a.getAttribute("href") || "").trim();
     if (!helpers.isLikelyChapterHref(href)) continue;
     if (/\/(?:login|register|signup|profile|search|home)/i.test(href)) continue;
+
+    // Strip Material Symbol icon spans (e.g., "schedule", "menu_book") before reading link text
+    const clone = a.cloneNode(true);
+    clone.querySelectorAll(".material-icons, .material-symbols-outlined, .material-symbols-rounded, svg, i").forEach((el) => el.remove());
+    const rawText = String(a.getAttribute("title") || clone.textContent || "").replace(/\s+/g, " ").trim();
+    if (!rawText || JUNK_NAV_TITLE_RE.test(rawText)) continue;
+
     const chUrl = helpers.resolveUrl(href, origin);
-    const chTitle = helpers.cleanTitle(a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`);
+    const chTitle = helpers.cleanTitle(rawText, `Chapter ${list.length + 1}`);
     if (chUrl && !seen.has(chUrl)) {
       seen.add(chUrl);
       list.push({ title: chTitle, url: chUrl });
@@ -151,12 +165,12 @@ function extractParagraphsFromRawContent(raw) {
   if (/<(?:p|div|br)\b/i.test(str)) {
     const doc = helpers.parseHtml(`<div id="zn-wrap">${str}</div>`);
     const p = helpers.extractParagraphs(doc.querySelector("#zn-wrap"));
-    if (p.length) return p;
+    if (p.length) return p.filter((line) => !LOADING_PLACEHOLDER_RE.test(line));
   }
   return str
     .split(/\r?\n+/)
     .map((line) => line.replace(/\u00A0/g, " ").replace(/\s+/g, " ").trim())
-    .filter(Boolean);
+    .filter((line) => line && !LOADING_PLACEHOLDER_RE.test(line));
 }
 
 async function fetchJsonSafe(url, referer = BASE, timeoutMs = 10000) {
@@ -170,6 +184,52 @@ async function fetchJsonSafe(url, referer = BASE, timeoutMs = 10000) {
   const t = res.text.trim();
   if (!t.startsWith("{") && !t.startsWith("[")) return null;
   return res.json();
+}
+
+// Inspect NovelArchive's own JS bundle/inline script to auto-discover its exact /api/... chapter routes
+async function discoverApiRoutesFromPage(pageHtml, pageUrl) {
+  if (discoveredChapterApiTemplate && discoveredChapterBodyTemplate) return;
+  const sources = [String(pageHtml || "")];
+  try {
+    const doc = helpers.parseHtml(pageHtml);
+    const scriptUrls = Array.from(doc.querySelectorAll("script[src]"))
+      .map((s) => helpers.resolveUrl(s.getAttribute("src"), pageUrl))
+      .filter((u) => u.startsWith(BASE) && !/analytics|gtag|ads|cloudflare/i.test(u))
+      .slice(0, 4);
+    for (const su of scriptUrls) {
+      try {
+        const sRes = await helpers.fetch(su, { referer: pageUrl, allowWebViewFallback: false, timeoutMs: 8000 });
+        if (sRes.text) sources.push(sRes.text);
+      } catch {
+        // ignore script fetch failure
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  for (const src of sources) {
+    if (!discoveredChapterApiTemplate) {
+      const m = /[`'"](\/api\/[^`'"\n]*chapters[^`'"\n]*)[`'"]/i.exec(src);
+      if (m?.[1]) discoveredChapterApiTemplate = m[1];
+    }
+    if (!discoveredChapterBodyTemplate) {
+      const m2 = /[`'"](\/api\/[^`'"\n]*chapter[^s][^`'"\n]*)[`'"]/i.exec(src);
+      if (m2?.[1]) discoveredChapterBodyTemplate = m2[1];
+    }
+  }
+}
+
+function hydrateTemplate(tpl, novelId, chapterId = "") {
+  if (!tpl) return "";
+  let out = tpl
+    .replace(/\$\{[^}]*(?:novel|book)[^}]*\}/gi, encodeURIComponent(novelId))
+    .replace(/\$\{[^}]*(?:chapter|ch)[^}]*\}/gi, encodeURIComponent(chapterId))
+    .replace(/\$\{[^}]*id[^}]*\}/gi, encodeURIComponent(chapterId || novelId))
+    .replace(/\$\{[^}]*page[^}]*\}/gi, "1")
+    .replace(/\$\{[^}]*limit[^}]*\}/gi, "100");
+  if (out.includes("${")) return "";
+  return helpers.resolveUrl(out, BASE);
 }
 
 module.exports = {
@@ -197,14 +257,11 @@ module.exports = {
       }
     }
 
-    const htmlUrls = [
-      `${BASE}/search?q=${encoded}`,
-      `${BASE}/search?keyword=${encoded}`,
-    ];
+    const htmlUrls = [`${BASE}/search?q=${encoded}`, `${BASE}/search?keyword=${encoded}`];
     let lastErr = null;
     for (let i = 0; i < htmlUrls.length; i++) {
       try {
-        const res = await helpers.fetch(htmlUrls[i], { referer: BASE });
+        const res = await helpers.fetch(htmlUrls[i], { referer: BASE, timeoutMs: 10000 });
         let list = parseSearchHtml(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
         if (list.length) return list;
 
@@ -237,7 +294,7 @@ module.exports = {
     let cover = "";
     let chapters = [];
 
-    // 1. Try JSON metadata + multi-endpoint paginated chapter APIs
+    // 1. Metadata JSON
     if (novelId) {
       const encId = encodeURIComponent(novelId);
       try {
@@ -257,22 +314,39 @@ module.exports = {
           }
         }
       } catch {
-        // continue to chapter endpoints + WebView fallback
+        // continue
       }
 
+      // 2. Discover exact chapter API route from page script if needed
+      let staticHtml = "";
       if (!chapters.length) {
-        const chEndpoints = [
-          `${BASE}/api/novels/${encId}/chapters?page=1&limit=10000&sort=asc`,
-          `${BASE}/api/novels/${encId}/chapters?limit=10000`,
+        try {
+          const shellRes = await helpers.fetch(targetUrl, { referer: BASE, allowWebViewFallback: false, timeoutMs: 8000 });
+          staticHtml = shellRes.text;
+          await discoverApiRoutesFromPage(staticHtml, targetUrl);
+        } catch {
+          // ignore
+        }
+
+        const chEndpoints = [];
+        const discUrl = hydrateTemplate(discoveredChapterApiTemplate, novelId);
+        if (discUrl) chEndpoints.push(discUrl);
+
+        // Safe limits FIRST (avoid HTTP 400 on servers rejecting limit=10000!)
+        chEndpoints.push(
+          `${BASE}/api/novels/${encId}/chapters?page=1&limit=100`,
+          `${BASE}/api/novels/${encId}/chapters?page=1&limit=50`,
           `${BASE}/api/novels/${encId}/chapters`,
-          `${BASE}/api/chapters?novelId=${encId}&limit=10000`,
+          `${BASE}/api/chapters?novelId=${encId}&page=1&limit=100`,
+          `${BASE}/api/chapters?novel_id=${encId}&page=1&limit=100`,
+          `${BASE}/api/chapters?novel=${encId}&page=1&limit=100`,
           `${BASE}/api/chapters/novel/${encId}`,
-          `${BASE}/api/novel/${encId}/chapters`,
-        ];
+          `${BASE}/api/v1/novels/${encId}/chapters?page=1&limit=100`
+        );
 
         for (const ep of chEndpoints) {
           try {
-            const chJson = await fetchJsonSafe(ep, targetUrl, 12000);
+            const chJson = await fetchJsonSafe(ep, targetUrl, 10000);
             if (!chJson) continue;
             const rawList = extractArray(chJson);
             if (!rawList.length) continue;
@@ -293,15 +367,25 @@ module.exports = {
             };
             pushBatch(rawList);
 
-            // Handle paginated JSON responses (e.g. page 1 of N)
             const totalPages = Math.min(
-              60,
-              Number(chJson?.totalPages || chJson?.pages || chJson?.pagination?.totalPages || 1)
+              120,
+              Number(
+                chJson?.totalPages ||
+                chJson?.pages ||
+                chJson?.pagination?.totalPages ||
+                chJson?.pagination?.pages ||
+                (chJson?.total && rawList.length ? Math.ceil(chJson.total / rawList.length) : 1)
+              )
             );
-            if (totalPages > 1 && ep.includes("page=1")) {
-              for (let p = 2; p <= totalPages; p++) {
+            const hasPageParam = /[?&]page=1(?:&|$)/i.test(ep);
+            const pageBase = hasPageParam ? ep : `${ep}${ep.includes("?") ? "&" : "?"}page=1`;
+
+            if (totalPages > 1 || rawList.length === 10 || rawList.length === 20 || rawList.length === 50 || rawList.length === 100) {
+              const limitPages = totalPages > 1 ? totalPages : 80;
+              for (let p = 2; p <= limitPages; p++) {
                 try {
-                  const nextJson = await fetchJsonSafe(ep.replace("page=1", `page=${p}`), targetUrl, 10000);
+                  const nextUrl = pageBase.replace(/([?&])page=1(&|$)/i, `$1page=${p}$2`);
+                  const nextJson = await fetchJsonSafe(nextUrl, targetUrl, 10000);
                   const nextArr = extractArray(nextJson);
                   if (!nextArr.length || pushBatch(nextArr) === 0) break;
                 } catch {
@@ -321,44 +405,25 @@ module.exports = {
       }
     }
 
-    // 2. If API didn't yield chapters (or cover is still missing), render SPA page via HTML / WebView
+    // 3. DOM / WebView fallback (strictly filters out Material-icon nav links like scheduleLatest)
     let resolvedUrl = targetUrl;
     if (!chapters.length || !title || !cover) {
       try {
-        const res = await helpers.fetch(targetUrl, { referer: BASE });
+        const res = await helpers.fetch(targetUrl, { referer: BASE, useWebView: true });
         resolvedUrl = res.url || targetUrl;
         const origin = helpers.originOf(resolvedUrl, BASE);
-        let doc = helpers.parseHtml(res.text);
-        let domChapters = collectChaptersFromDom(doc, origin);
+        const doc = helpers.parseHtml(res.text);
+        const domChapters = collectChaptersFromDom(doc, origin);
 
-        if (!domChapters.length) {
-          const wv = await helpers.fetch(resolvedUrl, { referer: BASE, useWebView: true });
-          resolvedUrl = wv.url || resolvedUrl;
-          doc = helpers.parseHtml(wv.text);
-          domChapters = collectChaptersFromDom(doc, helpers.originOf(resolvedUrl, BASE));
-        }
-
-        if (!title) {
-          title = helpers.pickTitle(doc, "h1.novel-title, .novel-title, h1, h2", "");
-        }
-        if (!author) {
-          author = String(doc.querySelector(".author a, .author, [itemprop='author']")?.textContent || "").trim();
-        }
-        if (!description) {
-          description = String(doc.querySelector(".synopsis, .summary, .description")?.textContent || "").trim();
-        }
+        if (!title) title = helpers.pickTitle(doc, "h1.novel-title, .novel-title, h1, h2", "");
+        if (!author) author = String(doc.querySelector(".author a, .author, [itemprop='author']")?.textContent || "").trim();
+        if (!description) description = String(doc.querySelector(".synopsis, .summary, .description")?.textContent || "").trim();
         if (!cover) {
-          cover = helpers.extractCover(
-            doc,
-            ".cover img, img.cover, img[alt*='cover' i], main img, article img",
-            helpers.originOf(resolvedUrl, BASE)
-          );
+          cover = helpers.extractCover(doc, ".cover img, img.cover, img[alt*='cover' i], main img, article img", origin);
         }
-        if (!chapters.length && domChapters.length) {
-          chapters = domChapters;
-        }
+        if (!chapters.length && domChapters.length) chapters = domChapters;
       } catch {
-        // keep whatever metadata/chapters we already found
+        // keep best effort
       }
     }
 
@@ -378,28 +443,45 @@ module.exports = {
     const targetUrl = helpers.rewriteLegacyUrl(chapterUrl, BASE, LEGACY);
     const ref = helpers.originOf(targetUrl, BASE);
 
-    // 1. Try JSON chapter API first if query params expose novelId & chapter id
+    // 1. Try JSON chapter API first
     try {
       const u = new URL(targetUrl);
-      const nId = u.searchParams.get("novelId") || "";
-      const cId = u.searchParams.get("id") || u.searchParams.get("chapterId") || "";
+      const nId = u.searchParams.get("novelId") || u.searchParams.get("novel") || "";
+      const cId = u.searchParams.get("id") || u.searchParams.get("chapterId") || u.searchParams.get("chapter") || "";
+
+      if (!discoveredChapterBodyTemplate) {
+        try {
+          const shell = await helpers.fetch(targetUrl, { referer: ref, allowWebViewFallback: false, timeoutMs: 8000 });
+          await discoverApiRoutesFromPage(shell.text, targetUrl);
+        } catch {
+          // ignore
+        }
+      }
+
       const apiCandidates = [];
+      const discBody = hydrateTemplate(discoveredChapterBodyTemplate, nId, cId);
+      if (discBody) apiCandidates.push(discBody);
       if (nId && cId) {
-        apiCandidates.push(`${BASE}/api/novels/${encodeURIComponent(nId)}/chapters/${encodeURIComponent(cId)}`);
-        apiCandidates.push(`${BASE}/api/chapters/${encodeURIComponent(cId)}`);
-        apiCandidates.push(`${BASE}/api/chapters?novelId=${encodeURIComponent(nId)}&id=${encodeURIComponent(cId)}`);
+        apiCandidates.push(
+          `${BASE}/api/novels/${encodeURIComponent(nId)}/chapters/${encodeURIComponent(cId)}`,
+          `${BASE}/api/chapters/${encodeURIComponent(cId)}`,
+          `${BASE}/api/chapters?novelId=${encodeURIComponent(nId)}&id=${encodeURIComponent(cId)}`,
+          `${BASE}/api/chapter?novelId=${encodeURIComponent(nId)}&id=${encodeURIComponent(cId)}`
+        );
       } else if (cId) {
         apiCandidates.push(`${BASE}/api/chapters/${encodeURIComponent(cId)}`);
       }
+
       for (const ep of apiCandidates) {
         try {
           const json = await fetchJsonSafe(ep, targetUrl, 12000);
+          if (!json) continue;
           const obj = json?.chapter || json?.data || json;
           const rawBody = obj?.content || obj?.body || obj?.text || obj?.html || "";
           const paragraphs = Array.isArray(obj?.paragraphs)
-            ? obj.paragraphs.map((p) => String(p || "").trim()).filter(Boolean)
+            ? obj.paragraphs.map((p) => String(p || "").trim()).filter((l) => l && !LOADING_PLACEHOLDER_RE.test(l))
             : extractParagraphsFromRawContent(rawBody);
-          if (paragraphs.length) {
+          if (paragraphs.length >= 2) {
             return {
               sourceId: "novelarchive",
               url: targetUrl,
@@ -412,26 +494,26 @@ module.exports = {
         }
       }
     } catch {
-      // fall through to HTML / WebView
+      // fall through
     }
 
-    // 2. HTML + WebView SPA fallback
-    let res = await helpers.fetch(targetUrl, { referer: ref, headers: { Referer: ref } });
-    let doc = helpers.parseHtml(res.text);
+    // 2. HTML + WebView fallback (rejects "Loading chapter content..." SPA skeleton)
     const contentSel = "#chapter-content, .chapter-content, #content, .reading-content, article, main";
-    let paragraphs = helpers.extractParagraphs(doc.querySelector(contentSel));
+    const parseRealChapter = (html) => {
+      const doc = helpers.parseHtml(html);
+      const rawParas = helpers.extractParagraphs(doc.querySelector(contentSel));
+      const cleanParas = rawParas.filter((line) => !LOADING_PLACEHOLDER_RE.test(line));
+      const title = helpers.pickTitle(doc, ".chapter-title, h1, h2", "Chapter");
+      if (LOADING_PLACEHOLDER_RE.test(title) || cleanParas.length < 2) return null;
+      return { title, paragraphs: cleanParas };
+    };
 
-    if (!paragraphs.length) {
-      res = await helpers.fetch(targetUrl, { referer: ref, useWebView: true });
-      doc = helpers.parseHtml(res.text);
-      paragraphs = helpers.extractParagraphs(doc.querySelector(contentSel));
+    const res = await helpers.fetch(targetUrl, { referer: ref, useWebView: true });
+    const parsed = parseRealChapter(res.text);
+    if (parsed) {
+      return { sourceId: "novelarchive", url: res.url || targetUrl, ...parsed };
     }
 
-    if (!paragraphs.length) {
-      throw new Error("Could not extract chapter text from NovelArchive.");
-    }
-
-    const title = helpers.pickTitle(doc, ".chapter-title, h1, h2", "Chapter");
-    return { sourceId: "novelarchive", url: res.url || targetUrl, title, paragraphs };
+    throw new Error("NovelArchive chapter did not finish loading. Try ReadNovelFull or NovelPing for this novel.");
   },
 };
