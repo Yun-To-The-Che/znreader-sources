@@ -1,4 +1,4 @@
-// ZNReader Source: NovelArchive (v3 — Standalone)
+// ZNReader Source: NovelArchive (v4 — Multi-Endpoint API + Cover + WebView SPA Fallback)
 const BASE = "https://novelarchive.st";
 const LEGACY = ["novelarchive.cc", "novelarchive.org"];
 const SIDEBAR_SEL = "aside, .sidebar, #sidebar, .hot-novel, .most-popular";
@@ -7,30 +7,65 @@ function isGlobalSearch() {
   return Boolean(helpers.isGlobalSearchActive && helpers.isGlobalSearchActive());
 }
 
+function apiHeaders(referer = BASE) {
+  return {
+    Accept: "application/json, text/plain, */*",
+    Origin: BASE,
+    Referer: referer,
+  };
+}
+
+function pickCoverFromObj(item, origin) {
+  if (!item || typeof item !== "object") return "";
+  const raw =
+    item.cover ||
+    item.coverUrl ||
+    item.cover_url ||
+    item.coverImage ||
+    item.cover_image ||
+    item.coverImg ||
+    item.image ||
+    item.imageUrl ||
+    item.image_url ||
+    item.thumbnail ||
+    item.thumb ||
+    item.poster ||
+    item.img ||
+    "";
+  return raw ? helpers.resolveUrl(String(raw).trim(), origin) : "";
+}
+
+function extractArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== "object") return [];
+  for (const key of ["chapters", "chapterList", "novels", "items", "docs", "results", "list", "data"]) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  if (payload.data && typeof payload.data === "object") {
+    for (const key of ["chapters", "chapterList", "novels", "items", "docs", "results", "list"]) {
+      if (Array.isArray(payload.data[key])) return payload.data[key];
+    }
+  }
+  return [];
+}
+
 function parseSearchJson(data, origin) {
-  const arr = Array.isArray(data)
-    ? data
-    : Array.isArray(data?.novels)
-      ? data.novels
-      : Array.isArray(data?.data)
-        ? data.data
-        : Array.isArray(data?.results)
-          ? data.results
-          : [];
+  const arr = extractArray(data);
   const out = [];
   const seen = new Set();
   for (const item of arr) {
-    const id = String(item?._id || item?.id || "").trim();
-    const rawUrl = item?.url || item?.link || (id ? `/novel?id=${encodeURIComponent(id)}` : "");
+    if (!item || typeof item !== "object") continue;
+    const id = String(item._id || item.id || item.novelId || item.slug || "").trim();
+    const rawUrl = item.url || item.link || (id ? `/novel?id=${encodeURIComponent(id)}` : "");
     const url = helpers.resolveUrl(rawUrl, origin);
-    const title = helpers.cleanTitle(item?.title || item?.name, "");
+    const title = helpers.cleanTitle(item.title || item.name, "");
     if (!url || !title || seen.has(url)) continue;
     seen.add(url);
-    const cover = helpers.resolveUrl(item?.cover || item?.coverUrl || item?.image || "", origin);
+    const cover = pickCoverFromObj(item, origin);
     out.push({
       title,
       url,
-      author: String(item?.author || "").trim() || "NovelArchive",
+      author: String(item.author || item.authorName || "").trim() || "NovelArchive",
       cover,
       sourceId: "novelarchive",
       sourceName: "NovelArchive",
@@ -65,6 +100,78 @@ function parseSearchHtml(doc, origin) {
   return out;
 }
 
+function buildChapterFromJson(c, idx, novelId, origin) {
+  if (!c || typeof c !== "object") return null;
+  const cid = c._id ?? c.id ?? c.chapterId ?? c.chapter_id ?? c.number ?? c.chapterNumber ?? c.num ?? idx + 1;
+  const num = c.number ?? c.chapterNumber ?? c.chapter_number ?? c.num;
+  const rawUrl =
+    c.url ||
+    c.link ||
+    (c.slug
+      ? `/novel/${encodeURIComponent(novelId)}/${c.slug}`
+      : `/chapter?novelId=${encodeURIComponent(novelId)}&id=${encodeURIComponent(cid)}`);
+  const chUrl = helpers.resolveUrl(rawUrl, origin);
+  if (!chUrl) return null;
+
+  let rawTitle = String(c.title || c.name || c.chapterTitle || "").trim();
+  if (!rawTitle && num != null) rawTitle = `Chapter ${num}`;
+  else if (num != null && rawTitle && !/ch(?:apter)?\.?\s*\d/i.test(rawTitle) && !rawTitle.startsWith(String(num))) {
+    rawTitle = `Chapter ${num}: ${rawTitle}`;
+  }
+  return {
+    index: idx,
+    title: helpers.cleanTitle(rawTitle, `Chapter ${idx + 1}`),
+    url: chUrl,
+  };
+}
+
+function collectChaptersFromDom(doc, origin) {
+  const list = [];
+  const seen = new Set();
+  const links = doc.querySelectorAll(
+    "a[href*='chapter'], .chapter-list a[href], #chapter-list a[href], [class*='chapter'] a[href]"
+  );
+  for (const a of links) {
+    const href = String(a.getAttribute("href") || "").trim();
+    if (!helpers.isLikelyChapterHref(href)) continue;
+    if (/\/(?:login|register|signup|profile|search|home)/i.test(href)) continue;
+    const chUrl = helpers.resolveUrl(href, origin);
+    const chTitle = helpers.cleanTitle(a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`);
+    if (chUrl && !seen.has(chUrl)) {
+      seen.add(chUrl);
+      list.push({ title: chTitle, url: chUrl });
+    }
+  }
+  return list;
+}
+
+function extractParagraphsFromRawContent(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return [];
+  if (/<(?:p|div|br)\b/i.test(str)) {
+    const doc = helpers.parseHtml(`<div id="zn-wrap">${str}</div>`);
+    const p = helpers.extractParagraphs(doc.querySelector("#zn-wrap"));
+    if (p.length) return p;
+  }
+  return str
+    .split(/\r?\n+/)
+    .map((line) => line.replace(/\u00A0/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+async function fetchJsonSafe(url, referer = BASE, timeoutMs = 10000) {
+  const res = await helpers.fetch(url, {
+    referer,
+    headers: apiHeaders(referer),
+    isAjax: true,
+    allowWebViewFallback: false,
+    timeoutMs,
+  });
+  const t = res.text.trim();
+  if (!t.startsWith("{") && !t.startsWith("[")) return null;
+  return res.json();
+}
+
 module.exports = {
   id: "novelarchive",
   name: "NovelArchive",
@@ -74,20 +181,15 @@ module.exports = {
     const encoded = encodeURIComponent(query);
     const apiEndpoints = [
       `${BASE}/api/novels/search?q=${encoded}`,
+      `${BASE}/api/novels?search=${encoded}&limit=40`,
+      `${BASE}/api/novels?q=${encoded}&limit=40`,
       `${BASE}/api/search?q=${encoded}`,
-      `${BASE}/api/novels?search=${encoded}`,
     ];
     for (const ep of apiEndpoints) {
       try {
-        const res = await helpers.fetch(ep, {
-          referer: BASE,
-          isAjax: true,
-          allowWebViewFallback: false,
-          timeoutMs: 8000,
-        });
-        const t = res.text.trim();
-        if (t.startsWith("{") || t.startsWith("[")) {
-          const list = parseSearchJson(res.json(), BASE);
+        const json = await fetchJsonSafe(ep, BASE, 8000);
+        if (json) {
+          const list = parseSearchJson(json, BASE);
           if (list.length) return list;
         }
       } catch {
@@ -129,119 +231,142 @@ module.exports = {
       // ignore
     }
 
+    let title = "";
+    let author = "";
+    let description = "";
+    let cover = "";
+    let chapters = [];
+
+    // 1. Try JSON metadata + multi-endpoint paginated chapter APIs
     if (novelId) {
+      const encId = encodeURIComponent(novelId);
       try {
-        const apiRes = await helpers.fetch(`${BASE}/api/novels/${encodeURIComponent(novelId)}`, {
-          referer: targetUrl,
-          isAjax: true,
-          allowWebViewFallback: false,
-          timeoutMs: 10000,
-        });
-        if (apiRes.text.trim().startsWith("{")) {
-          const obj = apiRes.json();
-          const novel = obj?.novel || obj?.data || obj;
-          let rawChapters = Array.isArray(novel?.chapters) ? novel.chapters : [];
-          if (!rawChapters.length) {
-            try {
-              const chRes = await helpers.fetch(
-                `${BASE}/api/novels/${encodeURIComponent(novelId)}/chapters`,
-                { referer: targetUrl, isAjax: true, allowWebViewFallback: false, timeoutMs: 10000 }
-              );
-              const ct = chRes.text.trim();
-              if (ct.startsWith("{") || ct.startsWith("[")) {
-                const chJson = chRes.json();
-                rawChapters = Array.isArray(chJson)
-                  ? chJson
-                  : Array.isArray(chJson?.chapters)
-                    ? chJson.chapters
-                    : Array.isArray(chJson?.data)
-                      ? chJson.data
-                      : [];
+        const metaJson = await fetchJsonSafe(`${BASE}/api/novels/${encId}`, targetUrl, 10000);
+        const novel = metaJson?.novel || metaJson?.data || metaJson;
+        if (novel && typeof novel === "object") {
+          title = helpers.cleanTitle(novel.title || novel.name, "");
+          author = String(novel.author || novel.authorName || "").trim();
+          description = String(novel.synopsis || novel.description || novel.summary || "").trim();
+          cover = pickCoverFromObj(novel, BASE);
+
+          const embedded = extractArray(novel);
+          if (embedded.length) {
+            chapters = embedded
+              .map((c, i) => buildChapterFromJson(c, i, novelId, BASE))
+              .filter(Boolean);
+          }
+        }
+      } catch {
+        // continue to chapter endpoints + WebView fallback
+      }
+
+      if (!chapters.length) {
+        const chEndpoints = [
+          `${BASE}/api/novels/${encId}/chapters?page=1&limit=10000&sort=asc`,
+          `${BASE}/api/novels/${encId}/chapters?limit=10000`,
+          `${BASE}/api/novels/${encId}/chapters`,
+          `${BASE}/api/chapters?novelId=${encId}&limit=10000`,
+          `${BASE}/api/chapters/novel/${encId}`,
+          `${BASE}/api/novel/${encId}/chapters`,
+        ];
+
+        for (const ep of chEndpoints) {
+          try {
+            const chJson = await fetchJsonSafe(ep, targetUrl, 12000);
+            if (!chJson) continue;
+            const rawList = extractArray(chJson);
+            if (!rawList.length) continue;
+
+            const seen = new Set();
+            const collected = [];
+            const pushBatch = (arr) => {
+              let added = 0;
+              for (const item of arr) {
+                const built = buildChapterFromJson(item, collected.length, novelId, BASE);
+                if (built && !seen.has(built.url)) {
+                  seen.add(built.url);
+                  collected.push(built);
+                  added++;
+                }
               }
-            } catch {
-              // ignore
-            }
-          }
-          if (novel?.title || rawChapters.length) {
-            const chapters = rawChapters
-              .map((c, i) => {
-                const cid = c?._id || c?.id || c?.number || i + 1;
-                const chUrl = helpers.resolveUrl(
-                  c?.url || `/chapter?novelId=${encodeURIComponent(novelId)}&id=${encodeURIComponent(cid)}`,
-                  BASE
-                );
-                return {
-                  index: i,
-                  title: helpers.cleanTitle(c?.title || c?.name, `Chapter ${i + 1}`),
-                  url: chUrl,
-                };
-              })
-              .filter((c) => c.url);
-            return {
-              sourceId: "novelarchive",
-              sourceName: "NovelArchive",
-              title: helpers.cleanTitle(novel?.title, "Untitled Novel"),
-              author: String(novel?.author || "").trim() || "NovelArchive",
-              description: String(novel?.synopsis || novel?.description || "").trim(),
-              cover: helpers.resolveUrl(novel?.cover || novel?.coverUrl || "", BASE),
-              url: targetUrl,
-              chapters: helpers.normalizeChapterOrder(chapters),
+              return added;
             };
+            pushBatch(rawList);
+
+            // Handle paginated JSON responses (e.g. page 1 of N)
+            const totalPages = Math.min(
+              60,
+              Number(chJson?.totalPages || chJson?.pages || chJson?.pagination?.totalPages || 1)
+            );
+            if (totalPages > 1 && ep.includes("page=1")) {
+              for (let p = 2; p <= totalPages; p++) {
+                try {
+                  const nextJson = await fetchJsonSafe(ep.replace("page=1", `page=${p}`), targetUrl, 10000);
+                  const nextArr = extractArray(nextJson);
+                  if (!nextArr.length || pushBatch(nextArr) === 0) break;
+                } catch {
+                  break;
+                }
+              }
+            }
+
+            if (collected.length) {
+              chapters = collected;
+              break;
+            }
+          } catch {
+            // try next endpoint
           }
         }
-      } catch {
-        // fall through to HTML / WebView
       }
     }
 
-    let res = await helpers.fetch(targetUrl, { referer: BASE });
-    let resolvedUrl = res.url || targetUrl;
-    let origin = helpers.originOf(resolvedUrl, BASE);
-    let doc = helpers.parseHtml(res.text);
-
-    const collect = (d) => {
-      const list = [];
-      const seen = new Set();
-      for (const a of d.querySelectorAll("a[href*='chapter'], .chapter-list a[href], #chapter-list a[href]")) {
-        const href = String(a.getAttribute("href") || "").trim();
-        if (!helpers.isLikelyChapterHref(href)) continue;
-        const chUrl = helpers.resolveUrl(href, origin);
-        const chTitle = helpers.cleanTitle(a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`);
-        if (chUrl && !seen.has(chUrl)) {
-          seen.add(chUrl);
-          list.push({ title: chTitle, url: chUrl });
-        }
-      }
-      return list;
-    };
-
-    let chapters = collect(doc);
-    if (!chapters.length) {
+    // 2. If API didn't yield chapters (or cover is still missing), render SPA page via HTML / WebView
+    let resolvedUrl = targetUrl;
+    if (!chapters.length || !title || !cover) {
       try {
-        res = await helpers.fetch(resolvedUrl, { referer: BASE, useWebView: true });
-        resolvedUrl = res.url || resolvedUrl;
-        origin = helpers.originOf(resolvedUrl, BASE);
-        doc = helpers.parseHtml(res.text);
-        chapters = collect(doc);
+        const res = await helpers.fetch(targetUrl, { referer: BASE });
+        resolvedUrl = res.url || targetUrl;
+        const origin = helpers.originOf(resolvedUrl, BASE);
+        let doc = helpers.parseHtml(res.text);
+        let domChapters = collectChaptersFromDom(doc, origin);
+
+        if (!domChapters.length) {
+          const wv = await helpers.fetch(resolvedUrl, { referer: BASE, useWebView: true });
+          resolvedUrl = wv.url || resolvedUrl;
+          doc = helpers.parseHtml(wv.text);
+          domChapters = collectChaptersFromDom(doc, helpers.originOf(resolvedUrl, BASE));
+        }
+
+        if (!title) {
+          title = helpers.pickTitle(doc, "h1.novel-title, .novel-title, h1, h2", "");
+        }
+        if (!author) {
+          author = String(doc.querySelector(".author a, .author, [itemprop='author']")?.textContent || "").trim();
+        }
+        if (!description) {
+          description = String(doc.querySelector(".synopsis, .summary, .description")?.textContent || "").trim();
+        }
+        if (!cover) {
+          cover = helpers.extractCover(
+            doc,
+            ".cover img, img.cover, img[alt*='cover' i], main img, article img",
+            helpers.originOf(resolvedUrl, BASE)
+          );
+        }
+        if (!chapters.length && domChapters.length) {
+          chapters = domChapters;
+        }
       } catch {
-        // keep best effort
+        // keep whatever metadata/chapters we already found
       }
     }
-
-    const title = helpers.pickTitle(doc, "h1.novel-title, .novel-title, h1, h2", "Untitled Novel");
-    const author =
-      String(doc.querySelector(".author a, .author, [itemprop='author']")?.textContent || "").trim() ||
-      "NovelArchive";
-    const description = String(
-      doc.querySelector(".synopsis, .summary, .description")?.textContent || ""
-    ).trim();
-    const cover = helpers.extractCover(doc, ".cover img, img.cover, main img", origin);
 
     return {
       sourceId: "novelarchive",
       sourceName: "NovelArchive",
-      title,
-      author,
+      title: title || "Untitled Novel",
+      author: author || "NovelArchive",
       description,
       cover,
       url: resolvedUrl,
@@ -252,7 +377,46 @@ module.exports = {
   async getChapter(chapterUrl) {
     const targetUrl = helpers.rewriteLegacyUrl(chapterUrl, BASE, LEGACY);
     const ref = helpers.originOf(targetUrl, BASE);
-    let res = await helpers.fetch(targetUrl, { referer: ref });
+
+    // 1. Try JSON chapter API first if query params expose novelId & chapter id
+    try {
+      const u = new URL(targetUrl);
+      const nId = u.searchParams.get("novelId") || "";
+      const cId = u.searchParams.get("id") || u.searchParams.get("chapterId") || "";
+      const apiCandidates = [];
+      if (nId && cId) {
+        apiCandidates.push(`${BASE}/api/novels/${encodeURIComponent(nId)}/chapters/${encodeURIComponent(cId)}`);
+        apiCandidates.push(`${BASE}/api/chapters/${encodeURIComponent(cId)}`);
+        apiCandidates.push(`${BASE}/api/chapters?novelId=${encodeURIComponent(nId)}&id=${encodeURIComponent(cId)}`);
+      } else if (cId) {
+        apiCandidates.push(`${BASE}/api/chapters/${encodeURIComponent(cId)}`);
+      }
+      for (const ep of apiCandidates) {
+        try {
+          const json = await fetchJsonSafe(ep, targetUrl, 12000);
+          const obj = json?.chapter || json?.data || json;
+          const rawBody = obj?.content || obj?.body || obj?.text || obj?.html || "";
+          const paragraphs = Array.isArray(obj?.paragraphs)
+            ? obj.paragraphs.map((p) => String(p || "").trim()).filter(Boolean)
+            : extractParagraphsFromRawContent(rawBody);
+          if (paragraphs.length) {
+            return {
+              sourceId: "novelarchive",
+              url: targetUrl,
+              title: helpers.cleanTitle(obj?.title || obj?.name, "Chapter"),
+              paragraphs,
+            };
+          }
+        } catch {
+          // try next endpoint
+        }
+      }
+    } catch {
+      // fall through to HTML / WebView
+    }
+
+    // 2. HTML + WebView SPA fallback
+    let res = await helpers.fetch(targetUrl, { referer: ref, headers: { Referer: ref } });
     let doc = helpers.parseHtml(res.text);
     const contentSel = "#chapter-content, .chapter-content, #content, .reading-content, article, main";
     let paragraphs = helpers.extractParagraphs(doc.querySelector(contentSel));
