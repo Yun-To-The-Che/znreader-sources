@@ -1,14 +1,34 @@
-// ZNReader Source: NovelFire (v4 — Full Chapter Pagination + Select Range + DataTables Loop)
+// ZNReader Source: NovelFire (v5 — Rate-Limit-Safe Full Pagination + Active Probe Fallback)
 const ID = "novelfire";
 const NAME = "NovelFire";
 const BASE = "https://novelfire.net";
 const BOOK_PREFIX = "/book";
-const PREFER_SELECT_RANGE = false;
-const MAX_CHAPTER_PAGES = 220;
+const BATCH_SIZE = 2;
+const BATCH_DELAY_MS = 550;
+const MAX_CHAPTER_PAGES = 250;
 const SIDEBAR_SEL = "aside, .col-novel-side, .col-truyen-side, .sidebar, #sidebar, .hot-novel, .most-popular";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function isGlobalSearch() {
   return Boolean(helpers.isGlobalSearchActive && helpers.isGlobalSearchActive());
+}
+
+function extractUniqueAuthor(doc, fallback) {
+  const primary = Array.from(doc.querySelectorAll(".author a[href*='/author/'], .author a"));
+  const nodes = primary.length ? primary : Array.from(doc.querySelectorAll(".author span[itemprop='author']"));
+  const seen = new Set();
+  const names = [];
+  for (const el of nodes) {
+    const t = String(el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(t);
+    }
+  }
+  return names.join(", ") || fallback;
 }
 
 function parseSearchHtml(doc, origin) {
@@ -103,8 +123,9 @@ function collectChaptersFromDoc(doc, origin, out, seen) {
 
 function parseDeclaredChapterCount(doc) {
   if (!doc) return 0;
-  // LightNovelPub / NovelFire / NovelPhoenix header stats box
-  const statBoxes = doc.querySelectorAll(".header-stats span, .header-stats div, .novel-stats span, .stats span");
+  const statBoxes = doc.querySelectorAll(
+    ".header-stats span, .header-stats div, .novel-stats span, .stats span, .book-stats span"
+  );
   for (const box of statBoxes) {
     const txt = String(box.textContent || "").replace(/\s+/g, " ").trim();
     if (/chapters?/i.test(txt)) {
@@ -116,25 +137,24 @@ function parseDeclaredChapterCount(doc) {
       }
     }
   }
-  const headingText = String(doc.querySelector("#chapters, .chapters-header, .chapter-list-header")?.textContent || "");
-  const hm = /([\d,]+)\s+chapters?/i.exec(headingText);
-  if (hm) {
-    const n = Number(hm[1].replace(/,/g, ""));
-    if (Number.isFinite(n) && n > 0 && n < 50000) return n;
-  }
   return 0;
 }
 
-function extractSelectRangeUrls(doc, chBaseUrl, origin) {
+function extractSelectRangeUrls(docs, chBaseUrl, origin) {
   const urls = [];
   const seen = new Set();
-  const selects = doc.querySelectorAll(
-    "select[aria-label='Chapter range'], select[aria-label*='chapter' i], select[aria-label*='range' i], select.chapter-range, .pagination select, #chapters select"
-  );
-  for (const sel of selects) {
-    const opts = sel.querySelectorAll("option");
-    if (opts.length < 2) continue;
-    for (const opt of opts) {
+  for (const doc of docs) {
+    if (!doc) continue;
+    const candidates = [
+      ...Array.from(doc.querySelectorAll("[aria-label='Chapter range'] option")),
+      ...Array.from(doc.querySelectorAll("[aria-label*='chapter' i] option, [aria-label*='range' i] option")),
+      ...Array.from(doc.querySelectorAll("select option")).filter((opt) => {
+        const txt = String(opt.textContent || "").trim();
+        const val = String(opt.getAttribute("value") || "").trim();
+        return /page=|\/chapters|\b1\s*[-–]\s*\d+|\b101\s*[-–]/i.test(`${txt} ${val}`);
+      }),
+    ];
+    for (const opt of candidates) {
       const val = String(opt.getAttribute("value") || "").trim();
       if (!val || val === "#") continue;
       let pageUrl = "";
@@ -144,8 +164,8 @@ function extractSelectRangeUrls(doc, chBaseUrl, origin) {
         pageUrl = `${chBaseUrl}${val}`;
       } else if (/^\d+$/.test(val)) {
         pageUrl = `${chBaseUrl}?page=${val}`;
-      } else if (/page=\d+/i.test(val)) {
-        pageUrl = helpers.resolveUrl(val, chBaseUrl);
+      } else {
+        pageUrl = helpers.resolveUrl(val, `${chBaseUrl}/`);
       }
       if (pageUrl && !seen.has(pageUrl)) {
         seen.add(pageUrl);
@@ -159,7 +179,8 @@ function extractSelectRangeUrls(doc, chBaseUrl, origin) {
 
 function extractMaxPageFromPagination(doc) {
   let maxPage = 1;
-  doc.querySelectorAll(".pagination a[href*='page='], ul.pagination li a, nav[aria-label*='pagination' i] a").forEach((a) => {
+  if (!doc) return 1;
+  doc.querySelectorAll(".pagination a[href*='page='], ul.pagination li a, nav a[href*='page=']").forEach((a) => {
     const href = String(a.getAttribute("href") || "");
     const m = /page=(\d+)/i.exec(href);
     if (m) maxPage = Math.max(maxPage, Number(m[1]) || 1);
@@ -171,64 +192,24 @@ function extractMaxPageFromPagination(doc) {
   return maxPage;
 }
 
-async function fetchWithRetry(url, opts) {
-  try {
-    return await helpers.fetch(url, opts);
-  } catch (firstErr) {
-    await new Promise((r) => setTimeout(r, 350));
-    return helpers.fetch(url, opts);
-  }
-}
-
-async function fetchViaDataTablesAjax(origin, resolvedUrl, postId) {
-  const chapters = [];
-  const seen = new Set();
-  const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
-  const pageSize = 1000;
-  let start = 0;
-  let draw = 1;
-  let expectedTotal = Infinity;
-
-  for (let round = 0; round < 25; round++) {
-    const ajaxUrl = `${origin}/listChapterDataAjax?post_id=${encodeURIComponent(postId)}&draw=${draw}&start=${start}&length=${pageSize}&order[0][column]=2&order[0][dir]=asc`;
-    const aRes = await fetchWithRetry(ajaxUrl, {
-      referer: resolvedUrl,
-      isAjax: true,
-      allowWebViewFallback: false,
-      timeoutMs: 14000,
-    });
-    const trimmed = aRes.text.trim();
-    if (!trimmed.startsWith("{")) break;
-    const data = aRes.json();
-    const rows = Array.isArray(data?.data) ? data.data : [];
-    const total = Number(data?.recordsTotal || data?.recordsFiltered || 0);
-    if (total > 0) expectedTotal = total;
-    if (!rows.length) break;
-
-    let addedThisRound = 0;
-    for (const row of rows) {
-      const chNum = row?.n_sort ?? row?.id;
-      const rawUrl = row?.url || (row?.slug ? `${cleanBook}/${row.slug}` : null);
-      const chUrl = rawUrl
-        ? helpers.resolveUrl(rawUrl, origin)
-        : chNum != null
-          ? `${cleanBook}/chapter-${chNum}`
-          : "";
-      const chTitle = helpers.cleanTitle(row?.title, `Chapter ${chapters.length + 1}`);
-      if (chUrl && !seen.has(chUrl)) {
-        seen.add(chUrl);
-        chapters.push({ index: chapters.length, title: chTitle, url: chUrl });
-        addedThisRound++;
+// Retries automatically on HTTP 429 / 503 rate limits instead of aborting!
+async function fetchResilient(url, opts, maxRetries = 3) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await helpers.fetch(url, opts);
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || "");
+      const isRateLimited = /429|503|502|timeout|timed out/i.test(msg);
+      if (attempt < maxRetries && isRateLimited) {
+        await sleep(1600 + attempt * 1400);
+        continue;
       }
-    }
-
-    start += rows.length;
-    draw += 1;
-    if (addedThisRound === 0 || chapters.length >= expectedTotal || rows.length < 50) {
       break;
     }
   }
-  return chapters;
+  throw lastErr;
 }
 
 module.exports = {
@@ -259,7 +240,7 @@ module.exports = {
     ];
     for (let i = 0; i < searchUrls.length; i++) {
       try {
-        const res = await helpers.fetch(searchUrls[i], { referer: BASE });
+        const res = await helpers.fetch(searchUrls[i], { referer: BASE, timeoutMs: 12000 });
         const origin = helpers.originOf(res.url, BASE);
         let list = parseSearchHtml(helpers.parseHtml(res.text), origin);
         if (list.length) return list;
@@ -279,7 +260,7 @@ module.exports = {
   },
 
   async getNovel(novelUrl) {
-    let res = await helpers.fetch(novelUrl, { referer: BASE });
+    let res = await fetchResilient(novelUrl, { referer: BASE }, 2);
     let resolvedUrl = res.url || novelUrl;
     let origin = helpers.originOf(resolvedUrl, BASE);
     let doc = helpers.parseHtml(res.text);
@@ -294,11 +275,7 @@ module.exports = {
       title = helpers.pickTitle(doc, titleSel, "Untitled Novel");
     }
 
-    const author =
-      Array.from(doc.querySelectorAll(".author span[itemprop='author'], .author a, a[href*='/author/']"))
-        .map((a) => String(a.textContent || "").trim())
-        .filter(Boolean)
-        .join(", ") || NAME;
+    const author = extractUniqueAuthor(doc, NAME);
     const description = String(
       doc.querySelector(".summary .content, .description, .synopsis")?.textContent || ""
     ).trim();
@@ -312,15 +289,12 @@ module.exports = {
     const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
     const chBaseUrl = `${cleanBook}/chapters`;
 
-    // Fetch /chapters page 1 up front (needed for select ranges, pagination, AND sometimes post_id)
-    let firstPageText = res.text;
     let firstPageDoc = doc;
     let firstPageUrl = chBaseUrl;
     try {
-      const p1Res = await helpers.fetch(chBaseUrl, { referer: resolvedUrl });
-      firstPageText = p1Res.text;
+      const p1Res = await fetchResilient(chBaseUrl, { referer: resolvedUrl }, 2);
       firstPageUrl = p1Res.url || chBaseUrl;
-      firstPageDoc = helpers.parseHtml(firstPageText);
+      firstPageDoc = helpers.parseHtml(p1Res.text);
     } catch {
       // use detail doc
     }
@@ -328,105 +302,147 @@ module.exports = {
     const activeOrigin = helpers.originOf(firstPageUrl, origin);
     const activeChBase = firstPageUrl.split("?")[0].replace(/\/+$/, "");
 
-    // 1. Check <select aria-label="Chapter range"> (NovelPhoenix & updated LightNovelPub layout)
-    const selectUrls = extractSelectRangeUrls(firstPageDoc, activeChBase, activeOrigin);
+    const chapters = [];
+    const seen = new Set();
+    const page1Count = collectChaptersFromDoc(firstPageDoc, activeOrigin, chapters, seen);
 
-    // 2. Check DataTables AJAX endpoint (checks both novel page & /chapters page for post_id)
-    const postIdMatch =
-      /listChapterDataAjax\?post_id=(\d+)/i.exec(firstPageText) ||
-      /listChapterDataAjax\?post_id=(\d+)/i.exec(res.text) ||
-      /post_id['"]?\s*[:=]\s*['"]?(\d+)/i.exec(firstPageText) ||
-      /post_id['"]?\s*[:=]\s*['"]?(\d+)/i.exec(res.text) ||
-      /data-novel-id=['"](\d+)['"]/i.exec(res.text);
+    // 1. Build known page URLs from <select aria-label="Chapter range">, pagination, or declared chapter count
+    const selectUrls = extractSelectRangeUrls([firstPageDoc, doc], activeChBase, activeOrigin);
+    const paginationMax = Math.max(
+      extractMaxPageFromPagination(firstPageDoc),
+      extractMaxPageFromPagination(doc)
+    );
+    const estimatedMax =
+      declaredChapters > 0 && page1Count >= 10
+        ? Math.ceil(declaredChapters / page1Count)
+        : 1;
+    const knownMaxPage = Math.min(MAX_CHAPTER_PAGES, Math.max(paginationMax, estimatedMax));
 
-    let chapters = [];
-    if (!PREFER_SELECT_RANGE && postIdMatch?.[1]) {
-      try {
-        chapters = await fetchViaDataTablesAjax(activeOrigin, resolvedUrl, postIdMatch[1]);
-      } catch {
-        chapters = [];
+    const remainingUrls = [];
+    const queued = new Set([activeChBase, `${activeChBase}?page=1`, firstPageUrl]);
+
+    if (selectUrls.length >= 2) {
+      for (const u of selectUrls) {
+        if (!queued.has(u) && !/[?&]page=1(?:&|$)/i.test(u)) {
+          queued.add(u);
+          remainingUrls.push(u);
+        }
+      }
+    } else if (knownMaxPage > 1) {
+      for (let p = 2; p <= knownMaxPage; p++) {
+        const u = `${activeChBase}?page=${p}`;
+        if (!queued.has(u)) {
+          queued.add(u);
+          remainingUrls.push(u);
+        }
       }
     }
 
-    // 3. Full multi-page ToC loader (supports <select aria-label="Chapter range">, ul.pagination, AND declared-count fallback)
-    if (!chapters.length || (declaredChapters > 0 && chapters.length < Math.floor(declaredChapters * 0.85))) {
-      const pagedChapters = [];
-      const seen = new Set();
-      const page1Count = collectChaptersFromDoc(firstPageDoc, activeOrigin, pagedChapters, seen);
-
-      const remainingUrls = [];
-      const queuedUrlSet = new Set([activeChBase, `${activeChBase}?page=1`, firstPageUrl]);
-
-      if (selectUrls.length >= 2) {
-        for (const u of selectUrls) {
-          if (!queuedUrlSet.has(u) && !/[?&]page=1(?:&|$)/i.test(u)) {
-            queuedUrlSet.add(u);
-            remainingUrls.push(u);
-          }
-        }
-      }
-
-      const paginationMax = extractMaxPageFromPagination(firstPageDoc);
-      const estimatedMax =
-        declaredChapters > 0 && page1Count >= 10
-          ? Math.ceil(declaredChapters / page1Count)
-          : 1;
-      const targetMaxPage = Math.min(MAX_CHAPTER_PAGES, Math.max(paginationMax, estimatedMax));
-
-      if (!remainingUrls.length && targetMaxPage > 1) {
-        for (let p = 2; p <= targetMaxPage; p++) {
-          const u = `${activeChBase}?page=${p}`;
-          if (!queuedUrlSet.has(u)) {
-            queuedUrlSet.add(u);
-            remainingUrls.push(u);
-          }
-        }
-      }
-
-      const BATCH = 5;
-      let consecutiveEmptyBatches = 0;
-      for (let i = 0; i < remainingUrls.length; i += BATCH) {
-        const slice = remainingUrls.slice(i, i + BATCH);
+    const fetchPageUrlsPaced = async (urlList) => {
+      let rateLimitHits = 0;
+      for (let i = 0; i < urlList.length; i += BATCH_SIZE) {
+        if (i > 0) await sleep(BATCH_DELAY_MS);
+        const slice = urlList.slice(i, i + BATCH_SIZE);
         const settled = await Promise.allSettled(
           slice.map((u) =>
-            fetchWithRetry(u, {
-              referer: activeChBase,
-              allowWebViewFallback: false,
-              timeoutMs: 14000,
-            })
+            fetchResilient(
+              u,
+              { referer: activeChBase, allowWebViewFallback: false, timeoutMs: 14000 },
+              3
+            )
           )
         );
+        let okCount = 0;
         let addedInBatch = 0;
         for (const s of settled) {
           if (s.status === "fulfilled") {
+            okCount++;
             addedInBatch += collectChaptersFromDoc(
               helpers.parseHtml(s.value.text),
               activeOrigin,
-              pagedChapters,
+              chapters,
+              seen
+            );
+          } else {
+            const msg = String(s.reason?.message || "");
+            if (/429|503/i.test(msg)) rateLimitHits++;
+          }
+        }
+        // Only stop early if HTTP 200 pages genuinely had 0 new chapters (NEVER stop because of a 429!)
+        if (okCount === slice.length && addedInBatch === 0) break;
+        if (rateLimitHits >= 4) await sleep(2500);
+      }
+    };
+
+    if (remainingUrls.length > 0) {
+      await fetchPageUrlsPaced(remainingUrls);
+    } else if (page1Count >= 20) {
+      // Unbreakable active probe fallback (fixes NovelPhoenix 100-chapter cap even if dropdown/pagination changes)
+      let pageNum = 2;
+      let altPattern = null;
+      while (pageNum <= MAX_CHAPTER_PAGES) {
+        if (pageNum > 2) await sleep(BATCH_DELAY_MS);
+        const probeUrls = [];
+        for (let k = 0; k < BATCH_SIZE && pageNum + k <= MAX_CHAPTER_PAGES; k++) {
+          const p = pageNum + k;
+          probeUrls.push(altPattern ? altPattern(p) : `${activeChBase}?page=${p}`);
+        }
+        const settled = await Promise.allSettled(
+          probeUrls.map((u) =>
+            fetchResilient(
+              u,
+              { referer: activeChBase, allowWebViewFallback: false, timeoutMs: 14000 },
+              2
+            )
+          )
+        );
+        let added = 0;
+        for (const s of settled) {
+          if (s.status === "fulfilled") {
+            added += collectChaptersFromDoc(
+              helpers.parseHtml(s.value.text),
+              activeOrigin,
+              chapters,
               seen
             );
           }
         }
-        if (addedInBatch === 0) {
-          consecutiveEmptyBatches++;
-          if (consecutiveEmptyBatches >= 2) break;
-        } else {
-          consecutiveEmptyBatches = 0;
+        if (added === 0) {
+          // On page 2 only, try alternate path-based pagination once before stopping
+          if (pageNum === 2 && !altPattern) {
+            const candidates = [
+              (p) => `${activeChBase}/page-${p}`,
+              (p) => `${activeChBase}/${p}`,
+            ];
+            let foundAlt = false;
+            for (const fn of candidates) {
+              try {
+                const altRes = await helpers.fetch(fn(2), {
+                  referer: activeChBase,
+                  allowWebViewFallback: false,
+                  timeoutMs: 10000,
+                });
+                const altAdded = collectChaptersFromDoc(
+                  helpers.parseHtml(altRes.text),
+                  activeOrigin,
+                  chapters,
+                  seen
+                );
+                if (altAdded > 0) {
+                  altPattern = fn;
+                  pageNum = 3;
+                  foundAlt = true;
+                  break;
+                }
+              } catch {
+                // try next pattern
+              }
+            }
+            if (foundAlt) continue;
+          }
+          break;
         }
-      }
-
-      if (pagedChapters.length > chapters.length) {
-        chapters = pagedChapters;
-      }
-    }
-
-    // 4. Last-resort DataTables try if select-preferred mode still got <= 100 on a bigger book
-    if (PREFER_SELECT_RANGE && postIdMatch?.[1] && chapters.length <= 100 && declaredChapters > 100) {
-      try {
-        const ajaxChapters = await fetchViaDataTablesAjax(activeOrigin, resolvedUrl, postIdMatch[1]);
-        if (ajaxChapters.length > chapters.length) chapters = ajaxChapters;
-      } catch {
-        // keep pagedChapters
+        pageNum += probeUrls.length;
       }
     }
 
@@ -444,14 +460,26 @@ module.exports = {
 
   async getChapter(chapterUrl) {
     const ref = helpers.originOf(chapterUrl, BASE);
-    let res = await helpers.fetch(chapterUrl, { referer: ref });
-    let doc = helpers.parseHtml(res.text);
-
     const contentSel = "#content, .chapter-content, #chapter-container, #chapter-content, article .content";
     const titleSel = ".chapter-title, .chr-title, .titles h2, .chapter-header h1, h2, h1";
     const removeSel = ".nf-ads, .box-ads, .chapter-note";
 
+    let res = await fetchResilient(chapterUrl, { referer: ref }, 3);
+    let doc = helpers.parseHtml(res.text);
     let paragraphs = helpers.extractParagraphs(doc.querySelector(contentSel), removeSel);
+
+    // If NovelFire returned a soft rate-limited empty shell, wait briefly and retry before WebView
+    if (!paragraphs.length) {
+      await sleep(1800);
+      try {
+        res = await fetchResilient(chapterUrl, { referer: ref }, 2);
+        doc = helpers.parseHtml(res.text);
+        paragraphs = helpers.extractParagraphs(doc.querySelector(contentSel), removeSel);
+      } catch {
+        // fall through to WebView
+      }
+    }
+
     if (!paragraphs.length) {
       res = await helpers.fetch(chapterUrl, { referer: ref, useWebView: true });
       doc = helpers.parseHtml(res.text);
@@ -459,7 +487,7 @@ module.exports = {
     }
 
     if (!paragraphs.length) {
-      throw new Error(`Could not extract chapter text from ${NAME}.`);
+      throw new Error(`Could not extract chapter text from ${NAME} (site may be rate-limiting — retry in a moment).`);
     }
 
     const title = helpers.pickTitle(doc, titleSel, "Chapter");
