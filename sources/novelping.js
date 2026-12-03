@@ -1,5 +1,5 @@
-// ZNReader Source: NovelPing (v2)
-// Explicitly excludes `.chapter` from chapterTitle so comments/body never leak into the heading.
+// ZNReader Source: NovelPing (v3)
+// Strict chapter-heading priority prevents book <h1> from overriding chapter titles.
 module.exports = helpers.createNovelFullSource({
   id: "novelping",
   name: "NovelPing",
@@ -10,7 +10,7 @@ module.exports = helpers.createNovelFullSource({
   ignoreTitles: ["Notifications", "Notification"],
   selectors: {
     detailTitle: "h3.title, .desc h3, h1.title, h1",
-    chapterTitle: ".chr-title, .chr-text, .chapter-title, h2 .chr-text, h1, h2",
+    chapterTitle: ".chr-text, .chr-title, .chapter-title, h2 .chr-text, h2, h1",
     chapterContent: "#chr-content, #chapter-content, .chr-c, .chapter-c",
     removeSelectors:
       "#comments, .comments, .comment-section, .chapter-comments, .chapter-nav, .report-btn, .emoji-picker, .sticker-picker",
