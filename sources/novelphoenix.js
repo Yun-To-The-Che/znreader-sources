@@ -1,9 +1,10 @@
-// ZNReader Source: NovelPhoenix (v3 — Standalone)
+// ZNReader Source: NovelPhoenix (v4 — Full Chapter Pagination + Select Range + DataTables Loop)
 const ID = "novelphoenix";
 const NAME = "NovelPhoenix";
 const BASE = "https://novelphoenix.com";
 const BOOK_PREFIX = "/novel";
-const MAX_CHAPTER_PAGES = 45;
+const PREFER_SELECT_RANGE = true;
+const MAX_CHAPTER_PAGES = 220;
 const SIDEBAR_SEL = "aside, .col-novel-side, .col-truyen-side, .sidebar, #sidebar, .hot-novel, .most-popular";
 
 function isGlobalSearch() {
@@ -76,16 +77,20 @@ function parseLiveSearchResponse(text, origin) {
 }
 
 function collectChaptersFromDoc(doc, origin, out, seen) {
-  const links = doc.querySelectorAll("ul.chapter-list li a[href], .chapter-list a[href], #chapters a[href]");
+  const links = doc.querySelectorAll(
+    "ul.chapter-list li a[href], .chapter-list a[href], #chapters a[href], .chapters-list a[href]"
+  );
   let added = 0;
   for (const a of links) {
     const href = String(a.getAttribute("href") || "").trim();
     if (!helpers.isLikelyChapterHref(href)) continue;
     const chUrl = helpers.resolveUrl(href, origin);
-    const rawTitle =
-      a.querySelector(".chapter-title")?.textContent ||
-      a.getAttribute("title") ||
-      a.textContent;
+    const numSpan = String(a.querySelector(".chapter-no, .chapter-number")?.textContent || "").trim();
+    const titleSpan = String(a.querySelector(".chapter-title")?.textContent || "").trim();
+    let rawTitle = titleSpan || a.getAttribute("title") || a.textContent || "";
+    if (numSpan && titleSpan && !titleSpan.toLowerCase().includes(numSpan.toLowerCase())) {
+      rawTitle = /^\d+$/.test(numSpan) ? `Chapter ${numSpan}: ${titleSpan}` : `${numSpan} ${titleSpan}`;
+    }
     const chTitle = helpers.cleanTitle(rawTitle, `Chapter ${out.length + 1}`);
     if (chUrl && !seen.has(chUrl)) {
       seen.add(chUrl);
@@ -94,6 +99,136 @@ function collectChaptersFromDoc(doc, origin, out, seen) {
     }
   }
   return added;
+}
+
+function parseDeclaredChapterCount(doc) {
+  if (!doc) return 0;
+  // LightNovelPub / NovelFire / NovelPhoenix header stats box
+  const statBoxes = doc.querySelectorAll(".header-stats span, .header-stats div, .novel-stats span, .stats span");
+  for (const box of statBoxes) {
+    const txt = String(box.textContent || "").replace(/\s+/g, " ").trim();
+    if (/chapters?/i.test(txt)) {
+      const strong = box.querySelector("strong, b, .count");
+      const m = /([\d,]+)/.exec(strong ? strong.textContent : txt);
+      if (m) {
+        const n = Number(m[1].replace(/,/g, ""));
+        if (Number.isFinite(n) && n > 0 && n < 50000) return n;
+      }
+    }
+  }
+  const headingText = String(doc.querySelector("#chapters, .chapters-header, .chapter-list-header")?.textContent || "");
+  const hm = /([\d,]+)\s+chapters?/i.exec(headingText);
+  if (hm) {
+    const n = Number(hm[1].replace(/,/g, ""));
+    if (Number.isFinite(n) && n > 0 && n < 50000) return n;
+  }
+  return 0;
+}
+
+function extractSelectRangeUrls(doc, chBaseUrl, origin) {
+  const urls = [];
+  const seen = new Set();
+  const selects = doc.querySelectorAll(
+    "select[aria-label='Chapter range'], select[aria-label*='chapter' i], select[aria-label*='range' i], select.chapter-range, .pagination select, #chapters select"
+  );
+  for (const sel of selects) {
+    const opts = sel.querySelectorAll("option");
+    if (opts.length < 2) continue;
+    for (const opt of opts) {
+      const val = String(opt.getAttribute("value") || "").trim();
+      if (!val || val === "#") continue;
+      let pageUrl = "";
+      if (/^https?:\/\//i.test(val) || val.startsWith("/")) {
+        pageUrl = helpers.resolveUrl(val, origin);
+      } else if (val.startsWith("?")) {
+        pageUrl = `${chBaseUrl}${val}`;
+      } else if (/^\d+$/.test(val)) {
+        pageUrl = `${chBaseUrl}?page=${val}`;
+      } else if (/page=\d+/i.test(val)) {
+        pageUrl = helpers.resolveUrl(val, chBaseUrl);
+      }
+      if (pageUrl && !seen.has(pageUrl)) {
+        seen.add(pageUrl);
+        urls.push(pageUrl);
+      }
+    }
+    if (urls.length >= 2) break;
+  }
+  return urls;
+}
+
+function extractMaxPageFromPagination(doc) {
+  let maxPage = 1;
+  doc.querySelectorAll(".pagination a[href*='page='], ul.pagination li a, nav[aria-label*='pagination' i] a").forEach((a) => {
+    const href = String(a.getAttribute("href") || "");
+    const m = /page=(\d+)/i.exec(href);
+    if (m) maxPage = Math.max(maxPage, Number(m[1]) || 1);
+    const numText = Number(String(a.textContent || "").replace(/,/g, "").trim());
+    if (Number.isInteger(numText) && numText > maxPage && numText <= 2000) {
+      maxPage = numText;
+    }
+  });
+  return maxPage;
+}
+
+async function fetchWithRetry(url, opts) {
+  try {
+    return await helpers.fetch(url, opts);
+  } catch (firstErr) {
+    await new Promise((r) => setTimeout(r, 350));
+    return helpers.fetch(url, opts);
+  }
+}
+
+async function fetchViaDataTablesAjax(origin, resolvedUrl, postId) {
+  const chapters = [];
+  const seen = new Set();
+  const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
+  const pageSize = 1000;
+  let start = 0;
+  let draw = 1;
+  let expectedTotal = Infinity;
+
+  for (let round = 0; round < 25; round++) {
+    const ajaxUrl = `${origin}/listChapterDataAjax?post_id=${encodeURIComponent(postId)}&draw=${draw}&start=${start}&length=${pageSize}&order[0][column]=2&order[0][dir]=asc`;
+    const aRes = await fetchWithRetry(ajaxUrl, {
+      referer: resolvedUrl,
+      isAjax: true,
+      allowWebViewFallback: false,
+      timeoutMs: 14000,
+    });
+    const trimmed = aRes.text.trim();
+    if (!trimmed.startsWith("{")) break;
+    const data = aRes.json();
+    const rows = Array.isArray(data?.data) ? data.data : [];
+    const total = Number(data?.recordsTotal || data?.recordsFiltered || 0);
+    if (total > 0) expectedTotal = total;
+    if (!rows.length) break;
+
+    let addedThisRound = 0;
+    for (const row of rows) {
+      const chNum = row?.n_sort ?? row?.id;
+      const rawUrl = row?.url || (row?.slug ? `${cleanBook}/${row.slug}` : null);
+      const chUrl = rawUrl
+        ? helpers.resolveUrl(rawUrl, origin)
+        : chNum != null
+          ? `${cleanBook}/chapter-${chNum}`
+          : "";
+      const chTitle = helpers.cleanTitle(row?.title, `Chapter ${chapters.length + 1}`);
+      if (chUrl && !seen.has(chUrl)) {
+        seen.add(chUrl);
+        chapters.push({ index: chapters.length, title: chTitle, url: chUrl });
+        addedThisRound++;
+      }
+    }
+
+    start += rows.length;
+    draw += 1;
+    if (addedThisRound === 0 || chapters.length >= expectedTotal || rows.length < 50) {
+      break;
+    }
+  }
+  return chapters;
 }
 
 module.exports = {
@@ -172,90 +307,126 @@ module.exports = {
       ".fixed-img img, .cover img, .novel-cover img, figure.cover img, img.cover",
       origin
     );
+    const declaredChapters = parseDeclaredChapterCount(doc);
 
-    const chapters = [];
-    const seen = new Set();
+    const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
+    const chBaseUrl = `${cleanBook}/chapters`;
 
-    // 1. Fast full-list AJAX endpoint if exposed via post_id
+    // Fetch /chapters page 1 up front (needed for select ranges, pagination, AND sometimes post_id)
+    let firstPageText = res.text;
+    let firstPageDoc = doc;
+    let firstPageUrl = chBaseUrl;
+    try {
+      const p1Res = await helpers.fetch(chBaseUrl, { referer: resolvedUrl });
+      firstPageText = p1Res.text;
+      firstPageUrl = p1Res.url || chBaseUrl;
+      firstPageDoc = helpers.parseHtml(firstPageText);
+    } catch {
+      // use detail doc
+    }
+
+    const activeOrigin = helpers.originOf(firstPageUrl, origin);
+    const activeChBase = firstPageUrl.split("?")[0].replace(/\/+$/, "");
+
+    // 1. Check <select aria-label="Chapter range"> (NovelPhoenix & updated LightNovelPub layout)
+    const selectUrls = extractSelectRangeUrls(firstPageDoc, activeChBase, activeOrigin);
+
+    // 2. Check DataTables AJAX endpoint (checks both novel page & /chapters page for post_id)
     const postIdMatch =
+      /listChapterDataAjax\?post_id=(\d+)/i.exec(firstPageText) ||
+      /listChapterDataAjax\?post_id=(\d+)/i.exec(res.text) ||
+      /post_id['"]?\s*[:=]\s*['"]?(\d+)/i.exec(firstPageText) ||
       /post_id['"]?\s*[:=]\s*['"]?(\d+)/i.exec(res.text) ||
       /data-novel-id=['"](\d+)['"]/i.exec(res.text);
-    if (postIdMatch?.[1]) {
+
+    let chapters = [];
+    if (!PREFER_SELECT_RANGE && postIdMatch?.[1]) {
       try {
-        const ajaxUrl = `${origin}/listChapterDataAjax?post_id=${postIdMatch[1]}&draw=1&start=0&length=10000&order[0][column]=2&order[0][dir]=asc`;
-        const aRes = await helpers.fetch(ajaxUrl, {
-          referer: resolvedUrl,
-          isAjax: true,
-          allowWebViewFallback: false,
-          timeoutMs: 12000,
-        });
-        const data = aRes.json();
-        const rows = Array.isArray(data?.data) ? data.data : [];
-        const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
-        for (const row of rows) {
-          const chNum = row?.n_sort ?? row?.id;
-          const chUrl = row?.url
-            ? helpers.resolveUrl(row.url, origin)
-            : chNum != null
-              ? `${cleanBook}/chapter-${chNum}`
-              : "";
-          const chTitle = helpers.cleanTitle(row?.title, `Chapter ${chapters.length + 1}`);
-          if (chUrl && !seen.has(chUrl)) {
-            seen.add(chUrl);
-            chapters.push({ index: chapters.length, title: chTitle, url: chUrl });
-          }
-        }
+        chapters = await fetchViaDataTablesAjax(activeOrigin, resolvedUrl, postIdMatch[1]);
       } catch {
-        // fall through to paginated /chapters
+        chapters = [];
       }
     }
 
-    // 2. Paginated /chapters?page=N loader (handles >100 chapter novels cleanly)
-    if (!chapters.length) {
-      const cleanBook = resolvedUrl.replace(/\/chapters.*$/i, "").replace(/\/+$/, "");
-      const chBaseUrl = `${cleanBook}/chapters`;
-      let firstPageDoc = doc;
-      try {
-        const p1Res = await helpers.fetch(chBaseUrl, { referer: resolvedUrl });
-        firstPageDoc = helpers.parseHtml(p1Res.text);
-      } catch {
-        // use detail doc
-      }
-      collectChaptersFromDoc(firstPageDoc, origin, chapters, seen);
+    // 3. Full multi-page ToC loader (supports <select aria-label="Chapter range">, ul.pagination, AND declared-count fallback)
+    if (!chapters.length || (declaredChapters > 0 && chapters.length < Math.floor(declaredChapters * 0.85))) {
+      const pagedChapters = [];
+      const seen = new Set();
+      const page1Count = collectChaptersFromDoc(firstPageDoc, activeOrigin, pagedChapters, seen);
 
-      let totalPages = 1;
-      firstPageDoc.querySelectorAll(".pagination a[href*='page='], ul.pagination li a").forEach((a) => {
-        const m = /page=(\d+)/.exec(String(a.getAttribute("href") || ""));
-        if (m) totalPages = Math.max(totalPages, Number(m[1]) || 1);
-        const numText = Number(String(a.textContent || "").trim());
-        if (Number.isInteger(numText) && numText > totalPages && numText < 500) {
-          totalPages = numText;
-        }
-      });
-      totalPages = Math.min(MAX_CHAPTER_PAGES, totalPages);
+      const remainingUrls = [];
+      const queuedUrlSet = new Set([activeChBase, `${activeChBase}?page=1`, firstPageUrl]);
 
-      if (totalPages > 1) {
-        const BATCH = 4;
-        for (let p = 2; p <= totalPages; p += BATCH) {
-          const batchPages = [];
-          for (let k = p; k < p + BATCH && k <= totalPages; k++) batchPages.push(k);
-          const settled = await Promise.allSettled(
-            batchPages.map((pg) =>
-              helpers.fetch(`${chBaseUrl}?page=${pg}`, {
-                referer: chBaseUrl,
-                allowWebViewFallback: false,
-                timeoutMs: 12000,
-              })
-            )
-          );
-          let addedInBatch = 0;
-          for (const s of settled) {
-            if (s.status === "fulfilled") {
-              addedInBatch += collectChaptersFromDoc(helpers.parseHtml(s.value.text), origin, chapters, seen);
-            }
+      if (selectUrls.length >= 2) {
+        for (const u of selectUrls) {
+          if (!queuedUrlSet.has(u) && !/[?&]page=1(?:&|$)/i.test(u)) {
+            queuedUrlSet.add(u);
+            remainingUrls.push(u);
           }
-          if (addedInBatch === 0) break;
         }
+      }
+
+      const paginationMax = extractMaxPageFromPagination(firstPageDoc);
+      const estimatedMax =
+        declaredChapters > 0 && page1Count >= 10
+          ? Math.ceil(declaredChapters / page1Count)
+          : 1;
+      const targetMaxPage = Math.min(MAX_CHAPTER_PAGES, Math.max(paginationMax, estimatedMax));
+
+      if (!remainingUrls.length && targetMaxPage > 1) {
+        for (let p = 2; p <= targetMaxPage; p++) {
+          const u = `${activeChBase}?page=${p}`;
+          if (!queuedUrlSet.has(u)) {
+            queuedUrlSet.add(u);
+            remainingUrls.push(u);
+          }
+        }
+      }
+
+      const BATCH = 5;
+      let consecutiveEmptyBatches = 0;
+      for (let i = 0; i < remainingUrls.length; i += BATCH) {
+        const slice = remainingUrls.slice(i, i + BATCH);
+        const settled = await Promise.allSettled(
+          slice.map((u) =>
+            fetchWithRetry(u, {
+              referer: activeChBase,
+              allowWebViewFallback: false,
+              timeoutMs: 14000,
+            })
+          )
+        );
+        let addedInBatch = 0;
+        for (const s of settled) {
+          if (s.status === "fulfilled") {
+            addedInBatch += collectChaptersFromDoc(
+              helpers.parseHtml(s.value.text),
+              activeOrigin,
+              pagedChapters,
+              seen
+            );
+          }
+        }
+        if (addedInBatch === 0) {
+          consecutiveEmptyBatches++;
+          if (consecutiveEmptyBatches >= 2) break;
+        } else {
+          consecutiveEmptyBatches = 0;
+        }
+      }
+
+      if (pagedChapters.length > chapters.length) {
+        chapters = pagedChapters;
+      }
+    }
+
+    // 4. Last-resort DataTables try if select-preferred mode still got <= 100 on a bigger book
+    if (PREFER_SELECT_RANGE && postIdMatch?.[1] && chapters.length <= 100 && declaredChapters > 100) {
+      try {
+        const ajaxChapters = await fetchViaDataTablesAjax(activeOrigin, resolvedUrl, postIdMatch[1]);
+        if (ajaxChapters.length > chapters.length) chapters = ajaxChapters;
+      } catch {
+        // keep pagedChapters
       }
     }
 
