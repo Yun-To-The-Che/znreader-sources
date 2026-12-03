@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "novelbin",
+      "name": "NovelBin",
+      "enabled": true,
+      "template": "novelfull",
+      "baseUrl": "https://novelbin.xyz",
+      "mirrors": [
+        "https://novelbin.me",
+        "https://novelbin.com"
+      ],
+      "legacyDomains": [
+        "novelbin.com",
+        "novelbin.me",
+        "novelbin.net",
+        "novelbin.lanovels.net"
+      ],
+      "searchPath": "/search?keyword={query}",
+      "useAjaxFirst": true
+    },
+    {
+      "id": "novelfull",
+      "name": "NovelFull",
+      "enabled": true,
+      "template": "novelfull",
+      "baseUrl": "https://novelfull.net",
+      "mirrors": [
+        "https://novelfull.com"
+      ],
+      "legacyDomains": [
+        "novelfull.com"
+      ],
+      "searchPath": "/search?keyword={query}",
+      "useAjaxFirst": false
+    },
+    {
+      "id": "novelping",
+      "name": "NovelPing",
+      "enabled": true,
+      "template": "novelfull",
+      "baseUrl": "https://novelping.com",
+      "legacyDomains": [
+        "novelarrow.com",
+        "novelarrow.net"
+      ],
+      "searchPath": "/search?keyword={query}",
+      "useAjaxFirst": true,
+      "ignoreTitles": [
+        "Notifications",
+        "Notification"
+      ]
+    },
+    {
+      "id": "novgo",
+      "name": "NOVGO",
+      "enabled": true,
+      "template": "novelfull",
+      "baseUrl": "https://novgo.net",
+      "legacyDomains": [
+        "allnovelfull.net",
+        "allnovelfull.com"
+      ],
+      "searchPath": "/search?keyword={query}",
+      "useAjaxFirst": false
+    },
+    {
+      "id": "allnovel",
+      "name": "AllNovel",
+      "enabled": true,
+      "template": "novelfull",
+      "baseUrl": "https://allnovel.org",
+      "mirrors": [
+        "https://allnovel.net"
+      ],
+      "legacyDomains": [
+        "allnovel.net"
+      ],
+      "searchPath": "/search?keyword={query}",
+      "useAjaxFirst": false
+    },
+    {
+      "id": "novelbuddy",
+      "name": "NovelBuddy",
+      "enabled": true,
+      "template": "novelbuddy",
+      "baseUrl": "https://novelbuddy.me",
+      "mirrors": [
+        "https://novelbuddy.com"
+      ],
+      "legacyDomains": [
+        "novelbuddy.com",
+        "novelbuddy.io"
+      ],
+      "searchPath": "/search?q={query}"
+    },
+    {
+      "id": "lightnovelto",
+      "name": "LightNovel.to",
+      "enabled": true,
+      "template": "lightnovelto",
+      "baseUrl": "https://lightnovel.to",
+      "searchPath": "/search?keyword={query}"
+    },
+    {
+      "id": "royalroad",
+      "name": "Royal Road",
+      "enabled": true,
+      "template": "royalroad",
+      "baseUrl": "https://www.royalroad.com",
+      "searchPath": "/fictions/search?title={query}"
+    }
+  ]
+}
