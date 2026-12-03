@@ -1,13 +1,6 @@
 {
-  "version": 4,
+  "version": 5,
   "sources": [
-    {
-      "id": "novelfire",
-      "name": "NovelFire",
-      "enabled": true,
-      "baseUrl": "https://novelfire.net",
-      "script": "sources/novelfire.js"
-    },
     {
       "id": "readnovelfull",
       "name": "ReadNovelFull",
@@ -16,11 +9,18 @@
       "script": "sources/readnovelfull.js"
     },
     {
-      "id": "novelarchive",
-      "name": "NovelArchive",
+      "id": "novelping",
+      "name": "NovelPing",
       "enabled": true,
-      "baseUrl": "https://novelarchive.st",
-      "script": "sources/novelarchive.js"
+      "baseUrl": "https://novelping.com",
+      "script": "sources/novelping.js"
+    },
+    {
+      "id": "novelfire",
+      "name": "NovelFire",
+      "enabled": true,
+      "baseUrl": "https://novelfire.net",
+      "script": "sources/novelfire.js"
     },
     {
       "id": "novelphoenix",
@@ -30,18 +30,25 @@
       "script": "sources/novelphoenix.js"
     },
     {
+      "id": "royalroad",
+      "name": "Royal Road",
+      "enabled": true,
+      "baseUrl": "https://www.royalroad.com",
+      "script": "sources/royalroad.js"
+    },
+    {
+      "id": "novelarchive",
+      "name": "NovelArchive",
+      "enabled": true,
+      "baseUrl": "https://novelarchive.st",
+      "script": "sources/novelarchive.js"
+    },
+    {
       "id": "novelfull",
       "name": "NovelFull",
       "enabled": true,
-      "baseUrl": "https://novelfull.net",
+      "baseUrl": "https://novelfull.com",
       "script": "sources/novelfull.js"
-    },
-    {
-      "id": "novelping",
-      "name": "NovelPing",
-      "enabled": true,
-      "baseUrl": "https://novelping.com",
-      "script": "sources/novelping.js"
     },
     {
       "id": "novgo",
@@ -63,13 +70,6 @@
       "enabled": true,
       "baseUrl": "https://lightnovel.to",
       "script": "sources/lightnovelto.js"
-    },
-    {
-      "id": "royalroad",
-      "name": "Royal Road",
-      "enabled": true,
-      "baseUrl": "https://www.royalroad.com",
-      "script": "sources/royalroad.js"
     },
     {
       "id": "novelbin",
