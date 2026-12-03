@@ -1,4 +1,4 @@
-// ZNReader Source: Royal Road (v2)
+// ZNReader Source: Royal Road (v5 — Higher Timeout + Cleaner Search)
 const BASE = "https://www.royalroad.com";
 
 module.exports = {
@@ -7,8 +7,10 @@ module.exports = {
   baseUrl: BASE,
 
   async search(query) {
-    const res = await helpers.fetch(`${BASE}/fictions/search?title=${encodeURIComponent(query)}`, {
-      referer: BASE,
+    const searchUrl = `${BASE}/fictions/search?title=${encodeURIComponent(query)}`;
+    const res = await helpers.fetch(searchUrl, {
+      referer: `${BASE}/fictions/search`,
+      timeoutMs: 18000,
     });
     const origin = helpers.originOf(res.url, BASE);
     const doc = helpers.parseHtml(res.text);
@@ -29,7 +31,7 @@ module.exports = {
   },
 
   async getNovel(novelUrl) {
-    const res = await helpers.fetch(novelUrl, { referer: BASE });
+    const res = await helpers.fetch(novelUrl, { referer: BASE, timeoutMs: 20000 });
     const resolvedUrl = res.url || novelUrl;
     const origin = helpers.originOf(resolvedUrl, BASE);
     const doc = helpers.parseHtml(res.text);
@@ -92,7 +94,7 @@ module.exports = {
   },
 
   async getChapter(chapterUrl) {
-    const res = await helpers.fetch(chapterUrl, { referer: BASE });
+    const res = await helpers.fetch(chapterUrl, { referer: BASE, timeoutMs: 20000 });
     const doc = helpers.parseHtml(res.text);
     const title = helpers.pickTitle(doc, "h1.font-white, .fic-header h1, h1", "Chapter");
     const paragraphs = helpers.extractParagraphs(
