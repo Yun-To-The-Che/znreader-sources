@@ -4,6 +4,7 @@
     {
       "id": "readnovelfull",
       "name": "ReadNovelFull",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://readnovelfull.com",
       "script": "sources/readnovelfull.js"
@@ -11,6 +12,7 @@
     {
       "id": "novelping",
       "name": "NovelPing",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://novelping.com",
       "script": "sources/novelping.js"
@@ -18,6 +20,7 @@
     {
       "id": "novelfire",
       "name": "NovelFire",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://novelfire.net",
       "script": "sources/novelfire.js"
@@ -25,6 +28,7 @@
     {
       "id": "novelphoenix",
       "name": "NovelPhoenix",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://novelphoenix.com",
       "script": "sources/novelphoenix.js"
@@ -32,51 +36,66 @@
     {
       "id": "royalroad",
       "name": "Royal Road",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://www.royalroad.com",
       "script": "sources/royalroad.js"
     },
     {
-      "id": "novelarchive",
-      "name": "NovelArchive",
-      "enabled": true,
-      "baseUrl": "https://novelarchive.st",
-      "script": "sources/novelarchive.js"
-    },
-    {
       "id": "novelfull",
       "name": "NovelFull",
+      "type": "novel",
       "enabled": true,
-      "baseUrl": "https://novelfull.com",
+      "baseUrl": "https://novelfull.net",
       "script": "sources/novelfull.js"
-    },
-    {
-      "id": "novgo",
-      "name": "NOVGO",
-      "enabled": true,
-      "baseUrl": "https://novgo.net",
-      "script": "sources/novgo.js"
-    },
-    {
-      "id": "novelbuddy",
-      "name": "NovelBuddy",
-      "enabled": true,
-      "baseUrl": "https://novelbuddy.com",
-      "script": "sources/novelbuddy.js"
-    },
-    {
-      "id": "lightnovelto",
-      "name": "LightNovel.to",
-      "enabled": true,
-      "baseUrl": "https://lightnovel.to",
-      "script": "sources/lightnovelto.js"
     },
     {
       "id": "novelbin",
       "name": "NovelBin",
+      "type": "novel",
       "enabled": true,
       "baseUrl": "https://novelbin.com",
       "script": "sources/novelbin.js"
+    },
+    {
+      "id": "weebcentral",
+      "name": "Weeb Central",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://weebcentral.com",
+      "script": "sources/weebcentral.js"
+    },
+    {
+      "id": "comix",
+      "name": "Comix",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://comix.li",
+      "script": "sources/comix.js"
+    },
+    {
+      "id": "asurascans",
+      "name": "Asura Scans",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://asurascans.com",
+      "script": "sources/asurascans.js"
+    },
+    {
+      "id": "mangakakalot",
+      "name": "Mangakakalot",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://www.mangagoku.com",
+      "script": "sources/mangakakalot.js"
+    },
+    {
+      "id": "mangafire",
+      "name": "MangaFire",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://mangafire.to",
+      "script": "sources/mangafire.js"
     }
   ]
 }
