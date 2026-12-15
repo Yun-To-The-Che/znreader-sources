@@ -1,11 +1,11 @@
-// ZNReader Comic Source: Weeb Central (v1)
+// ZNReader Comic Source: Weeb Central (v2)
+// Preserves real chapter/episode titles and enforces strict ascending chapter order (Ch 1 -> Latest).
 const BASE = "https://weebcentral.com";
 
 function parseSeriesCards(doc, origin) {
   const out = [];
   const seen = new Set();
-  const links = doc.querySelectorAll("a[href*='/series/']");
-  for (const a of links) {
+  for (const a of doc.querySelectorAll("a[href*='/series/']")) {
     const rawHref = String(a.getAttribute("href") || "").trim();
     if (!rawHref.includes("/series/")) continue;
     const url = helpers.resolveUrl(rawHref, origin);
@@ -15,19 +15,33 @@ function parseSeriesCards(doc, origin) {
     const title = helpers.cleanTitle(a.getAttribute("title") || titleEl?.textContent || a.textContent, "");
     if (!title || title.length < 2) continue;
     seen.add(url);
-    const img = card?.querySelector("img, source");
-    const cover = helpers.extractImageUrl(img, origin);
     out.push({
       title,
       url,
       author: "Weeb Central",
-      cover,
+      cover: helpers.extractImageUrl(card?.querySelector("img, source"), origin),
       sourceId: "weebcentral",
       sourceName: "Weeb Central",
       mediaType: "comic",
     });
   }
   return out;
+}
+
+function extractChapterNum(title) {
+  const m = /(?:ch(?:apter)?\.?\s*|ep(?:isode)?\.?\s*|vol(?:ume)?\.?\s*|#)(\d+(?:\.\d+)?)/i.exec(String(title || ""));
+  return m ? Number(m[1]) : null;
+}
+
+function ensureAscendingChapters(list) {
+  if (!Array.isArray(list) || list.length < 2) return list || [];
+  const firstN = extractChapterNum(list[0]?.title);
+  const lastN = extractChapterNum(list[list.length - 1]?.title);
+  const shouldReverse =
+    (firstN !== null && lastN !== null && firstN > lastN) ||
+    (firstN === null && lastN === null);
+  const ordered = shouldReverse ? [...list].reverse() : [...list];
+  return ordered.map((ch, idx) => ({ ...ch, index: idx }));
 }
 
 module.exports = {
@@ -82,8 +96,12 @@ module.exports = {
         const chUrl = helpers.resolveUrl(href, origin);
         if (!chUrl || seen.has(chUrl)) continue;
         seen.add(chUrl);
-        const rawT = a.querySelector("span.grow span, span")?.textContent || a.textContent;
-        const chTitle = helpers.cleanTitle(rawT, `Chapter ${list.length + 1}`);
+        const labelSpan = a.querySelector("span.grow > span:first-child, span.grow span:first-child");
+        const rawT = labelSpan ? labelSpan.textContent : a.textContent;
+        const chTitle = helpers.cleanTitle(
+          String(rawT || "").replace(/\bLast\s*Read\b/gi, "").replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g, ""),
+          `Chapter ${list.length + 1}`
+        );
         list.push({ title: chTitle, url: chUrl });
       }
       return list;
@@ -113,7 +131,7 @@ module.exports = {
       description,
       cover,
       url: resolved,
-      chapters: helpers.normalizeChapterOrder(chapters),
+      chapters: ensureAscendingChapters(chapters),
     };
   },
 
@@ -142,16 +160,17 @@ module.exports = {
     for (const img of doc.querySelectorAll("section img, main img, img")) {
       const src = helpers.extractImageUrl(img, origin);
       if (!src || seen.has(src)) continue;
-      if (/avatar|logo|icon|brand|banner|spinner|loading/i.test(src)) continue;
+      if (/avatar|logo|icon|brand|banner|spinner|loading|chapter-badge|new-chapter/i.test(src)) continue;
       seen.add(src);
       images.push(src);
     }
     if (!images.length) throw new Error("No comic pages found on Weeb Central.");
+    const realTitle = helpers.pickTitle(doc, "h1", "");
     return {
       sourceId: "weebcentral",
       mediaType: "comic",
       url: chapterUrl,
-      title: helpers.pickTitle(doc, "h1, title", "Chapter"),
+      title: realTitle || "",
       images,
       referer: `${origin}/`,
       paragraphs: [`[Comic Chapter · ${images.length} pages]`],

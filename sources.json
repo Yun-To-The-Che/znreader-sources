@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "sources": [
     {
       "id": "readnovelfull",
@@ -66,14 +66,6 @@
       "script": "sources/weebcentral.js"
     },
     {
-      "id": "comix",
-      "name": "Comix",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://comix.li",
-      "script": "sources/comix.js"
-    },
-    {
       "id": "asurascans",
       "name": "Asura Scans",
       "type": "comic",
@@ -82,12 +74,20 @@
       "script": "sources/asurascans.js"
     },
     {
-      "id": "mangakakalot",
-      "name": "Mangakakalot",
+      "id": "mangakatana",
+      "name": "MangaKatana",
       "type": "comic",
       "enabled": true,
-      "baseUrl": "https://www.mangagoku.com",
-      "script": "sources/mangakakalot.js"
+      "baseUrl": "https://mangakatana.com",
+      "script": "sources/mangakatana.js"
+    },
+    {
+      "id": "comix",
+      "name": "Comix",
+      "type": "comic",
+      "enabled": true,
+      "baseUrl": "https://comix.li",
+      "script": "sources/comix.js"
     },
     {
       "id": "mangafire",
