@@ -1,22 +1,32 @@
-// ZNReader Comic Source: Mangakakalot / MangaGoku (v1)
+// ZNReader Comic Source: Mangakakalot / MangaGoku (v2)
+// Fixed /search?keyword= route + WebView SPA hydration + full /manga/<slug>/chapter-<N> parsing.
 const BASE = "https://www.mangagoku.com";
 
-function parseGokuSearch(doc, origin) {
+function parseGokuCards(doc, origin) {
   const out = [];
   const seen = new Set();
-  const cards = doc.querySelectorAll(".story_item, .search-story-item, .list-truyen-item-wrap, .manga-item, .bsx, article");
-  for (const card of cards) {
-    const a = card.querySelector("h3 a[href], h2 a[href], .story_name a[href], a[href*='/manga/'], a[href*='/comic/'], a[href]");
-    if (!a) continue;
-    const url = helpers.resolveUrl(a.getAttribute("href"), origin);
-    const title = helpers.cleanTitle(a.getAttribute("title") || a.textContent, "");
-    if (!url || !title || seen.has(url)) continue;
+  for (const a of doc.querySelectorAll("a[href*='/manga/']")) {
+    const href = String(a.getAttribute("href") || "").trim();
+    if (!href || /\/chapter/i.test(href)) continue;
+    const url = helpers.resolveUrl(href, origin);
+    if (!url || seen.has(url)) continue;
+    const card = a.closest("article, li, .story_item, .manga-item, .card, div");
+    const title = helpers.cleanTitle(
+      a.getAttribute("title") ||
+        card?.querySelector("h2, h3, h4, .title, .story_name, a[title]")?.textContent ||
+        a.textContent,
+      ""
+    );
+    if (!title || title.length < 2 || /^(?:read|home|latest|popular|search)$/i.test(title)) continue;
     seen.add(url);
     out.push({
       title,
       url,
-      author: String(card.querySelector(".story_author, .author")?.textContent || "").replace(/^Author\(s\)\s*:\s*/i, "").trim() || "Mangakakalot",
-      cover: helpers.extractImageUrl(card.querySelector("img"), origin),
+      author:
+        String(card?.querySelector(".story_author, .author")?.textContent || "")
+          .replace(/^Author\(s\)\s*:\s*/i, "")
+          .trim() || "Mangakakalot",
+      cover: helpers.extractImageUrl(card?.querySelector("img"), origin),
       sourceId: "mangakakalot",
       sourceName: "Mangakakalot",
       mediaType: "comic",
@@ -33,18 +43,26 @@ module.exports = {
 
   async search(query) {
     const enc = encodeURIComponent(query);
-    const slugQ = encodeURIComponent(query.trim().replace(/\s+/g, "_"));
-    const urls = [`${BASE}/?s=${enc}`, `${BASE}/search/story/${slugQ}`, `${BASE}/search?q=${enc}`];
+    const urls = [`${BASE}/search?keyword=${enc}`, `${BASE}/search?q=${enc}`];
     for (const u of urls) {
       try {
-        const res = await helpers.fetch(u, { referer: BASE });
-        const list = parseGokuSearch(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
+        const res = await helpers.fetch(u, { referer: `${BASE}/`, timeoutMs: 10000 });
+        const list = parseGokuCards(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
         if (list.length) return list;
       } catch {
         // try next
       }
     }
-    return [];
+    try {
+      const wv = await helpers.fetch(`${BASE}/search?keyword=${enc}`, {
+        referer: `${BASE}/`,
+        useWebView: true,
+        timeoutMs: 14000,
+      });
+      return parseGokuCards(helpers.parseHtml(wv.text), helpers.originOf(wv.url, BASE));
+    } catch {
+      return [];
+    }
   },
 
   async getNovel(comicUrl) {
@@ -56,14 +74,17 @@ module.exports = {
     const collect = (d) => {
       const list = [];
       const seen = new Set();
-      for (const a of d.querySelectorAll(".chapter-list a[href], #chapterlist a[href], ul.row-content-chapter a[href], .eph-num a[href], a[href*='chapter']")) {
+      for (const a of d.querySelectorAll("a[href*='/chapter'], .chapter-list a[href], #chapterlist a[href], ul.row-content-chapter a[href]")) {
         const href = String(a.getAttribute("href") || "").trim();
         if (!helpers.isLikelyChapterHref(href)) continue;
         const chUrl = helpers.resolveUrl(href, origin);
         if (!chUrl || seen.has(chUrl)) continue;
         seen.add(chUrl);
         list.push({
-          title: helpers.cleanTitle(a.querySelector(".chapternum, .chapter-title")?.textContent || a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`),
+          title: helpers.cleanTitle(
+            a.querySelector(".chapternum, .chapter-title, span")?.textContent || a.getAttribute("title") || a.textContent,
+            `Chapter ${list.length + 1}`
+          ),
           url: chUrl,
         });
       }
@@ -71,12 +92,13 @@ module.exports = {
     };
 
     let chapters = collect(doc);
-    if (!chapters.length) {
+    if (chapters.length < 2) {
       res = await helpers.fetch(resolved, { referer: BASE, useWebView: true });
       resolved = res.url || resolved;
       origin = helpers.originOf(resolved, BASE);
       doc = helpers.parseHtml(res.text);
-      chapters = collect(doc);
+      const wvChapters = collect(doc);
+      if (wvChapters.length > chapters.length) chapters = wvChapters;
     }
 
     return {
@@ -84,9 +106,12 @@ module.exports = {
       sourceName: "Mangakakalot",
       mediaType: "comic",
       title: helpers.pickTitle(doc, "h1, .manga-info-text h1, .entry-title", "Untitled Comic"),
-      author: String(doc.querySelector(".manga-info-text li:nth-child(2), .author, [itemprop='author']")?.textContent || "").replace(/^Author\(s\)\s*:\s*/i, "").trim() || "Mangakakalot",
-      description: String(doc.querySelector("#noidungm, #panel-story-info-description, .entry-content, .summary")?.textContent || "").trim(),
-      cover: helpers.extractCover(doc, ".manga-info-pic img, .thumb img, .info-image img, main img", origin),
+      author:
+        String(doc.querySelector(".author, [itemprop='author']")?.textContent || "")
+          .replace(/^Author\(s\)\s*:\s*/i, "")
+          .trim() || "Mangakakalot",
+      description: String(doc.querySelector("#noidungm, .summary, .description, p")?.textContent || "").trim(),
+      cover: helpers.extractCover(doc, ".manga-info-pic img, .thumb img, main img", origin),
       url: resolved,
       chapters: helpers.normalizeChapterOrder(chapters),
     };
@@ -97,10 +122,10 @@ module.exports = {
     const extractImgs = (d) => {
       const out = [];
       const seen = new Set();
-      for (const img of d.querySelectorAll(".container-chapter-reader img, #readerarea img, .reading-content img, .chapter-content img")) {
+      for (const img of d.querySelectorAll(".container-chapter-reader img, #readerarea img, .reading-content img, main img")) {
         const src = helpers.extractImageUrl(img, origin);
         if (!src || seen.has(src)) continue;
-        if (/logo|icon|avatar|banner|spinner|loading/i.test(src)) continue;
+        if (/logo|icon|avatar|banner|spinner|loading|goku\/icon/i.test(src)) continue;
         seen.add(src);
         out.push(src);
       }

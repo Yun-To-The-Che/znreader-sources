@@ -1,27 +1,29 @@
-// ZNReader Comic Source: Comix (v1)
+// ZNReader Comic Source: Comix (v2)
+// Fixed /browse?keyword= route + WebView Cloudflare clearance during Global Search.
 const BASE = "https://comix.li";
 
-function parseComicCards(doc, origin) {
+function parseComixCards(doc, origin) {
   const out = [];
   const seen = new Set();
-  const cards = doc.querySelectorAll("article, .manga-item, .comic-item, .grid a[href*='/comic/'], .grid a[href*='/manga/'], .grid a[href*='/title/'], .list-item");
-  for (const el of cards) {
-    const a = el.tagName === "A" ? el : el.querySelector("a[href*='/comic/'], a[href*='/manga/'], a[href*='/title/'], h3 a, h2 a, a[href]");
-    if (!a) continue;
+  for (const a of doc.querySelectorAll("a[href*='/title/'], a[href*='/comic/'], a[href*='/manga/']")) {
     const href = String(a.getAttribute("href") || "").trim();
-    if (!href || /^#|javascript:|\/(genre|tag|search|login|register)/i.test(href)) continue;
+    if (!href || /\/(?:chapter|read)\b/i.test(href)) continue;
     const url = helpers.resolveUrl(href, origin);
+    if (!url || seen.has(url)) continue;
+    const card = a.closest("article, li, .item, .card, div");
     const title = helpers.cleanTitle(
-      a.getAttribute("title") || el.querySelector("h2, h3, .title, .name")?.textContent || a.textContent,
+      a.getAttribute("title") ||
+        card?.querySelector("h2, h3, .title, .name, a[title]")?.textContent ||
+        a.textContent,
       ""
     );
-    if (!url || !title || seen.has(url)) continue;
+    if (!title || title.length < 2 || /^(?:read|manga|manhwa|manhua|browse|home)$/i.test(title)) continue;
     seen.add(url);
     out.push({
       title,
       url,
       author: "Comix",
-      cover: helpers.extractImageUrl(el.querySelector("img"), origin),
+      cover: helpers.extractImageUrl(card?.querySelector("img"), origin),
       sourceId: "comix",
       sourceName: "Comix",
       mediaType: "comic",
@@ -38,39 +40,47 @@ module.exports = {
 
   async search(query) {
     const enc = encodeURIComponent(query);
-    const urls = [`${BASE}/browser?keyword=${enc}`, `${BASE}/search?keyword=${enc}`, `${BASE}/search?q=${enc}`];
-    for (const u of urls) {
-      try {
-        const res = await helpers.fetch(u, { referer: BASE });
-        let list = parseComicCards(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
+    const searchUrl = `${BASE}/browse?keyword=${enc}`;
+    try {
+      const res = await helpers.fetch(searchUrl, { referer: BASE, timeoutMs: 10000 });
+      if (!helpers.isCloudflare(res.text)) {
+        const list = parseComixCards(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
         if (list.length) return list;
-        if (!helpers.isGlobalSearchActive()) {
-          const wv = await helpers.fetch(u, { referer: BASE, useWebView: true });
-          list = parseComicCards(helpers.parseHtml(wv.text), helpers.originOf(wv.url, BASE));
-          if (list.length) return list;
-        }
-      } catch {
-        // try next URL
       }
+    } catch {
+      // fall through to WebView
     }
-    return [];
+    try {
+      const wv = await helpers.fetch(searchUrl, { referer: BASE, useWebView: true, timeoutMs: 15000 });
+      return parseComixCards(helpers.parseHtml(wv.text), helpers.originOf(wv.url, BASE));
+    } catch {
+      return [];
+    }
   },
 
   async getNovel(comicUrl) {
     let res = await helpers.fetch(comicUrl, { referer: BASE });
+    if (helpers.isCloudflare(res.text)) {
+      res = await helpers.fetch(comicUrl, { referer: BASE, useWebView: true });
+    }
     let resolved = res.url || comicUrl;
     let origin = helpers.originOf(resolved, BASE);
     let doc = helpers.parseHtml(res.text);
+
     const collect = (d) => {
       const list = [];
       const seen = new Set();
-      for (const a of d.querySelectorAll(".chapter-list a[href], #chapter-list a[href], ul.chapters a[href], a[href*='/chapter'], a[href*='-ch-']")) {
+      for (const a of d.querySelectorAll("a[href*='/title/'][href*='/'], .chapter-list a[href], #chapter-list a[href], a[href*='chapter']")) {
         const href = String(a.getAttribute("href") || "").trim();
         if (!helpers.isLikelyChapterHref(href)) continue;
         const chUrl = helpers.resolveUrl(href, origin);
-        if (!chUrl || seen.has(chUrl)) continue;
+        if (!chUrl || chUrl === resolved || seen.has(chUrl)) continue;
+        if (!/(?:chapter|ch[-.]?\d|\/\d{4,})/i.test(chUrl)) continue;
         seen.add(chUrl);
-        list.push({ title: helpers.cleanTitle(a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`), url: chUrl });
+        list.push({
+          title: helpers.cleanTitle(a.getAttribute("title") || a.textContent, `Chapter ${list.length + 1}`),
+          url: chUrl,
+        });
       }
       return list;
     };
@@ -112,11 +122,11 @@ module.exports = {
       return out;
     };
 
-    let res = await helpers.fetch(chapterUrl, { referer: origin });
+    let res = await helpers.fetch(chapterUrl, { referer: `${origin}/` });
     let doc = helpers.parseHtml(res.text);
     let images = extractImgs(doc);
     if (!images.length) {
-      res = await helpers.fetch(chapterUrl, { referer: origin, useWebView: true });
+      res = await helpers.fetch(chapterUrl, { referer: `${origin}/`, useWebView: true });
       doc = helpers.parseHtml(res.text);
       images = extractImgs(doc);
     }

@@ -1,5 +1,5 @@
-// ZNReader Comic Source: MangaFire (v1)
-// Uses ZNReader's built-in WebView fetcher to handle VRF-protected chapter lists & page DOM cleanly.
+// ZNReader Comic Source: MangaFire (v2)
+// Solves Cloudflare challenge shell during Global Search via WebView fallback.
 const BASE = "https://mangafire.to";
 
 function parseFireCards(doc, origin) {
@@ -36,13 +36,21 @@ module.exports = {
 
   async search(query) {
     const url = `${BASE}/filter?keyword=${encodeURIComponent(query)}`;
-    const res = await helpers.fetch(url, { referer: BASE });
-    let list = parseFireCards(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
-    if (!list.length && !helpers.isGlobalSearchActive()) {
-      const wv = await helpers.fetch(url, { referer: BASE, useWebView: true });
-      list = parseFireCards(helpers.parseHtml(wv.text), helpers.originOf(wv.url, BASE));
+    try {
+      const res = await helpers.fetch(url, { referer: BASE, timeoutMs: 9000 });
+      if (!helpers.isCloudflare(res.text)) {
+        const list = parseFireCards(helpers.parseHtml(res.text), helpers.originOf(res.url, BASE));
+        if (list.length) return list;
+      }
+    } catch {
+      // fall through to WebView
     }
-    return list;
+    try {
+      const wv = await helpers.fetch(url, { referer: BASE, useWebView: true, timeoutMs: 15000 });
+      return parseFireCards(helpers.parseHtml(wv.text), helpers.originOf(wv.url, BASE));
+    } catch {
+      return [];
+    }
   },
 
   async getNovel(comicUrl) {
