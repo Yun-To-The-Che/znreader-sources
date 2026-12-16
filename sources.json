@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "sources": [
     {
       "id": "readnovelfull",
@@ -20,8 +20,8 @@
     {
       "id": "novelfire",
       "name": "NovelFire",
-      "type": "novel",
       "enabled": true,
+      "type": "novel",
       "baseUrl": "https://novelfire.net",
       "script": "sources/novelfire.js"
     },
@@ -56,46 +56,6 @@
       "enabled": true,
       "baseUrl": "https://novelbin.com",
       "script": "sources/novelbin.js"
-    },
-    {
-      "id": "weebcentral",
-      "name": "Weeb Central",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://weebcentral.com",
-      "script": "sources/weebcentral.js"
-    },
-    {
-      "id": "asurascans",
-      "name": "Asura Scans",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://asurascans.com",
-      "script": "sources/asurascans.js"
-    },
-    {
-      "id": "mangakatana",
-      "name": "MangaKatana",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://mangakatana.com",
-      "script": "sources/mangakatana.js"
-    },
-    {
-      "id": "comix",
-      "name": "Comix",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://comix.li",
-      "script": "sources/comix.js"
-    },
-    {
-      "id": "mangafire",
-      "name": "MangaFire",
-      "type": "comic",
-      "enabled": true,
-      "baseUrl": "https://mangafire.to",
-      "script": "sources/mangafire.js"
     }
   ]
 }
